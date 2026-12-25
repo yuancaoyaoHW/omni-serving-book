@@ -1,28 +1,35 @@
 # 第 07 章：Diffusion Sequence Parallel 与异构硬件实现
 
-> **导读定位**：[第 05 章](./05_Diffusion_Runtime与Continuous_Batching.md) 与 [第 06 章](./06_MixFusion混合分辨率批处理原理与实测.md) 解决了单卡维度上的多请求步级插队与混合分辨率吞吐榨取；但当面对单条请求就高达数千至数万 token 的超高清图像（如 `1536×1536`）与长时视频生成（如 `1280×720 × 121 帧`）时，二次方复杂度 $O(S^2)$ 的全局时空注意力瞬间击穿单卡延迟与显存天花板。本章深入剖析 vLLM-Omni 的 **Sequence Parallelism（SP，对应 Diffusers 中的 Context Parallelism）**：从非侵入式 `_sp_plan` 钩子与正交注意力策略工厂，到 Ulysses / UAA / Ring / Hybrid USP / 2D Ulysses×AllGather-KV 五大算法机理，最终落脚于**硬件级通信-计算重叠对决**——全面对比 **NVIDIA CUDA 零 SM Copy-Engine（DMA + Stream Memory Ops）** 与 **Huawei Ascend NPU（Triton-Ascend + NPUSHMEM + 非对称侧流 HCCL 与 A5 引擎约束）** 的底层实现差异。
->
-> **证据分级约定**（贯穿全书）：`[A]` 官方源码/配置/API 文档直接证实；`[B]` 官方论文/博客/设计文档证实；`[C]` 社区/基准对比或学术参考；`[D]` 第一性原理工程推导；`[U]` 未公开/演进中/缺失信息（严禁编造）。
+## 1. 一张超清图或一段长视频，为什么单卡算不动、多卡还要比谁“不抢 SM”？
 
----
+**当单张超清图膨胀到近万 token、长视频飙到 7.5 万 token 时，双向注意力 $O(S^2)$ 瞬间击穿单卡延迟和显存；把序列切到多卡后，真正的胜负手变成了“通信能不能别跟 FlashAttention 抢计算核心（SM）”。** `[B][D]`
 
-> **系统定位锚（Macro ↔ Micro）**
-> - **全栈坐标与上下游**：`L2 · vLLM-Omni Diffusion / L4 · 硬件与并行实现` · 上游 [05 Diffusion Runtime 与 CB](./05_Diffusion_Runtime与Continuous_Batching.md) · [06 MixFusion 混合分辨率批处理](./06_MixFusion混合分辨率批处理原理与实测.md) → **本章** → 下游 [12 十维架构对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md) · [附录 工程实战与推演手册](./附录_全模态推理系统工程实战与推演手册.md)
-> - **服务的因果主链**：超清图文/视频 $O(S^2)$ 注意力与激活显存墙 → 三轴并行 $\text{sp\_size}=U\times R\times A$ 与非侵入式 `_sp_plan` → 传统 NCCL 集合通信抢占 SM 拖慢 Attention → CUDA 零 SM Copy-Engine DMA 重叠 vs Ascend NPU 非对称侧流 HCCL（`NPU Event` / `Work.wait()` + `3 MiB` 门限 + `[2,10,2]` 异构分块）
-> - **端到端实测锚点**：高分图像/视频 SP 提供 **`1.5×–3.6×`** 加速 `[B]`；Qwen-Image `1536²`/35-step（4×H100 `Ulysses2+CFG2`）单图延迟从 `23.60 s → 8.22 s`（**`2.87×`** 且降单卡峰值显存 `~10.6 GiB`），叠加 Cache-DiT 达 `5.20 s`（**`4.54×`**）`[B]`；Wan2.2-I2V-A14B `832×480` 81f（2×H100 `USP2+HSDP`）从 `26.20 s → 18.04 s`（**`1.45×`**）`[B]`
-> - **反事实雪崩（缺省/写坏后果）**：在 Ascend NPU 侧流重叠中若误用 `NPU Event` 等待异步 HCCL（侧流→计算流），由于事件不观测 `async_op=True` HCCL 任务，计算流会读到未写完的脏通信缓冲导致静默出乱图；在 Ascend A5 上若将 `hccl_expansion_mode=3` (AIV) 与 `ulysses_overlap_chunks > 0` 同开，会触及硬件调度互斥并在建组前 fail-fast；开启 CUDA/Device Graph Capture 时，CUDA 与 NPU 的 Ulysses 重叠均会被强制禁用
+**先盯住两条真实生成任务。** 在 [第 06 章](./06_MixFusion混合分辨率批处理原理与实测.md) 里，单张 `512²` 图像只有 `1,024` 个 token，一张 H200 能同时吞下 4 张混批。但一旦分辨率跃升至超清图像或长时视频，单请求序列长度 $S$ 就会爆发式膨胀 `[A][B]`：
 
----
+- **超清图像**：Qwen-Image `1536×1536`（`96×96` 网格）单图就达 **`9,216` tokens**，在单卡 H100 上跑 35 步去噪要耗 **`23.60 s`**、吃掉 **`65,118 MiB`** 显存 `[B]`；
+- **长时视频**：Wan2.2 720p 视频全序列长达 **`75,600` tokens**——即便用 8 卡（`ring_degree = 8`）切开，每张卡本地序列长 $S_{\text{local}}$ 依然高达 **`9,450` tokens** `[A][B]`。
 
-## 1. 本章技术目标与 60 秒速查卡
+**别把 Sequence Parallel（SP）和 Tensor Parallel（TP）混为一谈。** TP 切的是层内权重矩阵，每层要付 2 次全张量 AllReduce，却降不下激活张量在序列维的显存占用；**SP（对应 Diffusers 中的 Context Parallelism）直接沿序列维 $S$ 切分全部激活张量**——每张卡在 Linear、Norm、MLP、Modulation 层只处理 $S / \text{sp\_size}$ 的本地片段（**零通信！**），只在 Attention 边界协同完成全局序列交互 `[A][B][D]`。总并行度由三根正交轴相乘定义：
 
-读完本章后，你将能够：
+$$\text{sp\_size} = \text{ulysses\_degree} \times \text{ring\_degree} \times \text{allgather\_degree}$$
 
-1. **掌握非侵入式模型切分与正交并行策略架构**：理解 `_sp_plan` 的三大标准注入模式、为什么钩子无法拦截 `forward()` 内的内联操作（及 Z-Image `UnifiedPrepare` 子模块提取解法），以及 `ParallelAttentionStrategy` 与 `AttentionImpl` 如何实现完全正交解耦 `[A][B]`。
-2. **穿透五大 Sequence Parallel 算法的张量变换与边界约束**：精算 Ulysses（含 `VLLM_OMNI_PACKED_QKV=1` 与 ROCm Triton staging）、实验性 `advanced_uaa`（对比 `auto_pad=True`，走通 Z-Image-Turbo 30 头在 `U=4` 下的切分）、Ring Attention（`valid_kv_length` 与 `try_fused_ring_merge`）、Hybrid USP（强制 post-Ulysses 等长 `S_global`）以及 2D `Ulysses × AllGather-KV`（`p % U` / `p // U` rank 布局与 `defer_joint=True`）`[A][B]`。
-3. **直击硅片底层：CUDA 零 SM Copy-Engine vs Ascend NPU 工程差异**：彻底看懂 NVIDIA CUDA 上如何用 `cudaMemcpy2DAsync` + `cuStreamWriteValue32`/`WaitValue32`（Ulysses）与双缓冲 NVLink DMA（Ring `VLLM_OMNI_RING_CE_TRANSPORT=1`）实现 **0 SM 抢占重叠**；并对比 Ascend NPU 如何以 **Triton-Ascend + NPUSHMEM**、**异步侧流 HCCL + `NPU Event`/`Work.wait()` 非对称同步**、`0.2 ms` / `3 MiB` 阈值、`[2, 10, 2]` 异构头分块与 A5 `hccl_expansion_mode` 顺应 NPU 硬件特性榨取性能 `[A][B]`。
+官方在 H100 上实测的端到端加速可达 **`1.5×–3.6×`**，叠加 Cache-DiT 后更突破 `4.5×`（`arXiv:2610.09307v1` Tables 9 & 11）`[B]`：
 
-### Infra 工程师 60 秒速查卡（Architecture Cheat Sheet） `[A][B]`
+| 模型与任务规格 | 单卡基线（1×H100） | SP 多卡部署配置 | SP 延迟 / 吞吐 | 加速比与显存变化 |
+| :--- | :---: | :--- | :---: | :--- |
+| **Qwen-Image** `1536²` / 35-step ($C=1$) | `23.60 s` (`65,118 MiB`) | 4×H100 `Ulysses2 + CFG2` | **`8.22 s`** (`54,501 MiB`) | **`2.87×`** 提速，单卡显存降 **`~10.4 GiB`**（`10,617 MiB`）`[B]` |
+| **Qwen-Image** `1536²` / 35-step ($C=1$) | `23.60 s` (`65,118 MiB`) | 4×H100 `Ulysses2 + CFG2 + Cache-DiT` | **`5.20 s`** (`64,839 MiB`) | **`4.54×`** 叠加提速 `[B]` |
+| **Wan2.2-I2V-A14B** `832×480`, 81f / 4-step ($C=1$) | `26.20 s` (`0.038 req/s`) | 2×H100 `USP2 + HSDP slicing` | **`18.04 s`** (`0.055 req/s`) | **`1.45×`** 提速 `[B]` |
+
+**更关键的一层：别把“把通信扔到侧流”当成“零代价重叠”。** 传统 NCCL/HCCL 集合通信内核本身要抢占大量 SM 或 AI Core 算力搬运数据；与满载的 FlashAttention 并行跑，结果往往是通信没藏住、计算反变慢 `[A][B]`。本章会沿着“不改模型代码的非侵入切分 → 五种 SP 算法 → CUDA 零 SM Copy-Engine 与华为昇腾 Ascend NPU 硬件级对决”三条线彻底拆透。
+
+<details class="ch02-note">
+<summary>本章导读定位、系统坐标、证据分级与 60 秒速查卡</summary>
+
+- **全栈坐标与上下游**：`L2 · vLLM-Omni Diffusion / L4 · 硬件与并行实现` · 上游 [05 Diffusion Runtime 与 CB](./05_Diffusion_Runtime与Continuous_Batching.md) · [06 MixFusion 混合分辨率批处理](./06_MixFusion混合分辨率批处理原理与实测.md) → **本章** → 下游 [12 十维架构对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md) · [附录 工程实战与推演手册](./附录_全模态推理系统工程实战与推演手册.md)。
+- **服务的因果主链**：超清图文/视频 $O(S^2)$ 注意力与激活显存墙 → 三轴并行 $\text{sp\_size}=U\times R\times A$ 与非侵入式 `_sp_plan` → 传统 NCCL 集合通信抢占 SM 拖慢 Attention → CUDA 零 SM Copy-Engine DMA 重叠 vs Ascend NPU 非对称侧流 HCCL（`NPU Event` / `Work.wait()` + `3 MiB` 门限 + `[2,10,2]` 异构分块）。
+- **反事实雪崩（缺省/写坏后果）**：在 Ascend NPU 侧流重叠中若误用 `NPU Event` 等待异步 HCCL（侧流→计算流），由于事件不观测 `async_op=True` HCCL 任务，计算流会读到未写完的脏通信缓冲导致静默出乱图；在 Ascend A5 上若将 `hccl_expansion_mode=3` (AIV) 与 `ulysses_overlap_chunks > 0` 同开，会触及硬件调度互斥并在建组前 fail-fast；开启 CUDA/Device Graph Capture 时，CUDA 与 NPU 的 Ulysses 重叠均会被强制禁用。
+- **证据分级约定**：`[A]` 官方源码/配置直证 · `[B]` 官方论文/技术报告/博客/文档 · `[C]` 第三方/社区基准对照 · `[D]` 基于一手参数的工程推导/分析估算 · `[U]` 未公开/演进中/404 标注。
 
 | 维度 | 核心公式 / 符号 / 硬件规则 | 证据 |
 | :--- | :--- | :---: |
@@ -34,62 +41,16 @@
 | **Ascend NPU 四大特化** | ① 对称内存 **`NPUUlyssesSymmetricMemory`**：Python + **Triton-Ascend** + **NPUSHMEM** (`cann-shmem`)，限 eager / strict Ulysses / 单 HCCS 域全 `WORLD` rank（拒配 AllGather-KV）<br>② 侧流重叠 **`NPUOverlapUlysses`**：独立 `torch.npu.Stream` 发异步 HCCL，跨流同步**非对称**（计算→侧流用 **`NPU Event`**，侧流→计算必须用 **`Work.wait()`**）<br>③ 启动税防护：单次 HCCL 固定 **`~0.2 ms`**，单 peer 单张量 **`< 3 MiB`** 自动跳过均分重叠；支持异构分块 **`ulysses_overlap_chunk_sizes`**（如 14 头配 **`[2, 10, 2]`**）<br>④ 引擎互斥：Ascend A5 上 **`hccl_expansion_mode=3` (AIV)** 强制 `ulysses_overlap_chunks=0`，开重叠须设 **`2` (AICPU)** | `[A][B]` |
 | **Graph Capture 互斥** | **开启 Graph Capture 会同时禁用 CUDA 与 Ascend NPU 两种 Ulysses 重叠** | `[B]` |
 
----
-
-## 2. 为什么超清图文与视频生成必须依赖 Sequence Parallel？
-
-在 [第 06 章](./06_MixFusion混合分辨率批处理原理与实测.md) 中，单张 `512²` 图像仅有 `1024` 个 token，单张 H200 甚至可以一次吞下 4 张混批。但一旦分辨率跃升至超清图像或长时视频，序列长度 $S$ 会呈爆发式膨胀 `[B][D]`：
-
-- **超清图像**：Qwen-Image `1536×1536`（`96×96` 网格）单图即达 `9,216` tokens，在单卡 H100 上跑 35 步去噪需长达 **`23.60 s`**，峰值显存飙升至 **`65,118 MiB`** `[B]`；
-- **长时视频**：以 Wan2.2 720p 视频为例，即便在 `ring_degree = 8` 八卡切分后，每张卡本地序列长 $S_{\text{local}}$ 依然高达 **`9,450` tokens**（全序列总长 $S = 75{,}600$ tokens！）`[A][B]`。
-
-由于 DiT 内部是全连接双向注意力（非因果），注意力矩阵的算力与显存访问随序列长度呈 **$O(S^2)$** 增长；同时前向激活显存随 $S$ 线性暴涨。张量并行（TP）虽然可以切分 MLP/Linear 权重，却无法降低单卡上激活张量在序列维的显存占用，而且每层都需要 2 次全张量 AllReduce。
-
-**Sequence Parallelism（SP）直接沿序列维 $S$ 切分所有激活张量**，让每张卡在 Linear、Norm、MLP、Modulation 层只处理 $S / \text{sp\_size}$ 的本地片段（零通信！），仅在 Attention 边界协同完成全局序列交互。在 vLLM-Omni 中，总并行度由三个正交轴的乘积定义 `[A][B]`：
-$$\text{sp\_size} = \text{ulysses\_degree} \times \text{ring\_degree} \times \text{allgather\_degree}$$
-
-官方在 H100 上已验证了可观的端到端收益（`arXiv:2610.09307v1` Tables 9 & 11，`1.5×–3.6×` 典型加速区间）`[B]`：
-
-| 模型与任务规格 | 单卡基线（1×H100） | SP 多卡部署配置 | SP 延迟 / 吞吐 | 加速比与显存变化 |
-| :--- | :---: | :--- | :---: | :--- |
-| **Qwen-Image** `1536²` / 35-step ($C=1$) | `23.60 s` (`65,118 MiB`) | 4×H100 `Ulysses2 + CFG2` | **`8.22 s`** (`54,501 MiB`) | **`2.87×`** 提速，单卡显存降 **`~10.6 GiB`** `[B]` |
-| **Qwen-Image** `1536²` / 35-step ($C=1$) | `23.60 s` (`65,118 MiB`) | 4×H100 `Ulysses2 + CFG2 + Cache-DiT` | **`5.20 s`** (`64,839 MiB`) | **`4.54×`** 叠加提速 `[B]` |
-| **Wan2.2-I2V-A14B** `832×480`, 81f / 4-step ($C=1$) | `26.20 s` (`0.038 req/s`) | 2×H100 `USP2 + HSDP slicing` | **`18.04 s`** (`0.055 req/s`) | **`1.45×`** 提速 `[B]` |
+</details>
 
 ---
 
-## 3. 非侵入式注入架构：`_sp_plan` 与正交注意力并行工厂
+## 2. 怎么在不改模型代码的前提下，把多卡切分挂上去？
 
-vLLM-Omni 覆盖了 38 条图像与视频扩散模型线（[第 02 章](./02_vLLM-Omni演进与Stage_Graph范式.md)）。如果每接入一个新 DiT 模型都要侵入式重写它的 `forward()` 和注意力算子，维护成本将是灾难性的。因此，vLLM-Omni 的 SP 架构围绕**两层彻底解耦**构建 `[A][B]`：
+vLLM-Omni 覆盖了 38 条图像与视频扩散模型线（[第 02 章](./02_vLLM-Omni演进与Stage_Graph范式.md)）。如果每接入一个新 DiT 模型都要重写它的 `forward()` 和注意力算子，维护成本将是灾难性的。因此，vLLM-Omni 把序列并行拆成**模型边界**与**注意力内核**两根彻底正交的轴 `[A][B]`：
 
-### 3.1 模型边界层：声明式 `_sp_plan` vs 侵入式 `sp_shard` / `sp_gather`
-
-1. **推荐首选：声明式 `_sp_plan`（Non-Intrusive Hooks）** `[A][B]`
-   - 模型开发者只需在 Transformer 类上声明一个静态类属性字典 `_sp_plan`。当运行期 `sequence_parallel_size > 1` 时，`vllm_omni/diffusion/hooks/sequence_parallel.py` 自动在指定 `nn.Module` 边界挂载 PyTorch 前向钩子，**无需修改模型 `forward()` 一行主体代码**。
-   - 核心声明类型定义于 `sp_plan.py` `[A]`：
-     - **`SequenceParallelInput(split_dim, expected_dims, split_output=False, auto_pad=False, clone_shard=False)`**：当 `split_output=False` 时，字典 key 为参数名（`str`），在模块前向入口切分输入张量；当 `split_output=True` 时，key 为输出元组索引（`int`），在模块出口切分返回值。参数 **`clone_shard=True`** 会为各 rank 的分片分配独立连续显存（而非原大张量的非连续视图）——注意**只有当调用方及时释放对原始完整张量的引用时，clone 才能真正省下显存** `[A][B]`。
-     - **`SequenceParallelOutput(gather_dim, expected_dims)`**：挂载于输出投影层（如 `proj_out`），在离开 Transformer 主体时沿序列维聚合各 rank 分片还原完整输出 `[A]`。
-   - **三大标准声明模式** `[B]`：
-     - **Pattern 1（单流主干切分/聚合）**：在首块 `blocks.0` 切分 `hidden_states`，在末尾 `proj_out` 聚合输出；
-     - **Pattern 2（独立 RoPE 模块出口切分）**：对独立的 `rope` 模块使用 `split_output=True`，直接在出口切分 `cos`/`sin` 位置编码表；
-     - **Pattern 3（双流多模态模型，如 LongCat / Qwen-Image）**：文本 RoPE 保持全量复制不切分，仅对图像 RoPE 的输出元组索引 `2` 和 `3` 执行切分 `[B]`。
-
-2. **Inline 算子陷阱与子模块提取（Submodule Extraction）** `[B]`
-   - PyTorch 的 `register_forward_pre_hook` / `register_forward_hook` 只能拦截 `nn.Module` 边界，**完全无法拦截 `forward()` 函数体内部直接写的内联操作**（如 `torch.cat`、`pad_sequence`、`reshape`）。
-   - **标准工程解法**：把需要作为切分边界的内联操作提取为极轻量的 `nn.Module` 子模块。例如 **Z-Image** 将原本散落在 `forward()` 里的图文拼接封装为 **`UnifiedPrepare`** 子模块，从而顺滑接入 `_sp_plan` `[B]`。
-   - **动态条件切分逃生舱**：对于依赖运行时控制流、无法用静态边界描述的模型，系统仍保留显式侵入式原语 **`sp_shard()`** 与 **`sp_gather()`** 供直接调用 `[B]`。
-
-### 3.2 注意力边界层：`ParallelAttentionStrategy` 与 `AttentionImpl` 正交解耦
-
-模型边界切分完张量后，中间几十层 Transformer 的 Linear、Norm、MLP 全部自动在本地片段 `[B, S/P, D]` 上独立运行。唯一需要感知跨卡通信的，只剩下 `Attention.forward` 内部——vLLM-Omni 将其拆为两根完全正交的轴 `[A]`：
-
-- **内核实现轴（`attention/selector.py`）**：只管选当前硬件上最快的单卡注意力内核 `AttentionImpl`（FA2 / FA3 / FA4 / FlashInfer / AITER / PyTorch SDPA / Ascend `FLASH_ATTN` 等）；
-- **并行通信轴（`attention/parallel/factory.py`）**：`build_parallel_attention_strategy()` 依据并行配置与已初始化通信组，实例化以下五种 `ParallelAttentionStrategy` 之一，仅通过统一的 **`pre_attention()`** 与 **`post_attention()`** 两个钩子嵌入 `Attention.forward` `[A]`：
-  - `NoParallelAttention`
-  - `UlyssesParallelAttention`
-  - `RingParallelAttention`
-  - `AllGatherKVParallelAttention`
-  - `UlyssesAllGatherKVParallelAttention`
+1. **模型边界层：只在首尾模块挂钩子，中间几十层全无感知**。模型类只需声明一个静态字典 **`_sp_plan`**，运行期自动在首块（如 `blocks.0`、独立 `rope`）把输入沿序列维切开，在末尾 `proj_out` 再拼回。中间所有 Linear、Norm、MLP、Modulation 自动在本地切片 `[B, S/P, D]` 上零通信运行 `[A][B]`。
+2. **注意力边界层：策略与内核正交解耦**。唯一需要跨卡通信的 `Attention.forward` 被一分为二——`attention/selector.py` 只管挑选单卡最快的注意力内核 `AttentionImpl`（FA2 / FA3 / FA4 / FlashInfer / AITER / SDPA / Ascend `FLASH_ATTN`），`attention/parallel/factory.py` 只管实例化五种 `ParallelAttentionStrategy` 之一，仅靠统一的 **`pre_attention()`** 与 **`post_attention()`** 两个钩子挂进前向 `[A]`。
 
 ```mermaid
 flowchart LR
@@ -110,33 +71,36 @@ flowchart LR
     POST --> OUT
 ```
 
+> **读图指引**：左侧 `_sp_plan` 只在模型首尾模块切分与还原序列，中间全部 Linear / Norm / MLP 全程零通信；右侧 `Attention.forward` 把“跨卡通信策略”与“单卡最快注意力内核”彻底解耦，换内核不改并行、换并行不改内核 `[A][B]`。
+
+<details class="ch02-note">
+<summary>核对 <code>_sp_plan</code> 三大注入模式、Inline 陷阱与五种并行策略类</summary>
+
+- **钩子源码与核心类型**（`vllm_omni/diffusion/hooks/sequence_parallel.py`、`sp_plan.py`）`[A]`：
+  - **`SequenceParallelInput(split_dim, expected_dims, split_output=False, auto_pad=False, clone_shard=False)`**：`split_output=False` 时字典 key 为参数名（`str`），在模块入口切分输入；`split_output=True` 时 key 为输出元组索引（`int`），在模块出口切分返回值。参数 **`clone_shard=True`** 为各 rank 分配独立连续显存——注意**只有调用方及时释放对原始完整张量的引用时，clone 才能真正省下显存** `[A][B]`。
+  - **`SequenceParallelOutput(gather_dim, expected_dims)`**：挂在输出投影层（如 `proj_out`），沿序列维还原完整输出 `[A]`。
+- **三大标准声明模式** `[B]`：
+  - **Pattern 1（单流主干）**：首块 `blocks.0` 切分 `hidden_states`，末尾 `proj_out` 聚合输出；
+  - **Pattern 2（独立 RoPE 出口切分）**：对 `rope` 模块用 `split_output=True` 直接在出口切分 `cos`/`sin`；
+  - **Pattern 3（双流多模态，如 LongCat / Qwen-Image）**：文本 RoPE 保持全量复制，仅切分图像 RoPE 输出元组索引 `2` 和 `3`。
+- **Inline 算子陷阱与逃生舱** `[B]`：PyTorch 前向钩子只能拦截 `nn.Module` 边界，无法拦截 `forward()` 内联的 `torch.cat` / `pad_sequence` / `reshape`。工程解法是把边界操作抽成轻量 `nn.Module`（例如 **Z-Image** 抽出 **`UnifiedPrepare`** 子模块）；动态控制流切分仍保留显式侵入原语 **`sp_shard()`** / **`sp_gather()`**。
+- **五种 `ParallelAttentionStrategy` 实现**（`build_parallel_attention_strategy()`）：`NoParallelAttention`、`UlyssesParallelAttention`、`RingParallelAttention`、`AllGatherKVParallelAttention`、`UlyssesAllGatherKVParallelAttention` `[A]`。
+
+</details>
+
 ---
 
-## 4. 五大 Sequence Parallel 算法深度解剖
+## 3. 五种序列并行算法怎么选？——先看 Ulysses，再看 Ring 与 2D 组合
 
-### 4.1 Strict Ulysses All-to-All、`Packed QKV` 与实验性 UAA
+### 3.1 Ulysses：把“长序列难题”转置成“少头全序列”
 
-#### 1. 标准 Strict Ulysses（`UlyssesParallelAttention`）
-Ulysses 的核心直觉是**用一次对称的“序列维 ↔ 注意力头维”转置（All-to-All），把长序列难题转换成每张卡只算一部分头、但看到 100% 完整序列的常规注意力** `[A][B]`：
+Ulysses（`UlyssesParallelAttention`）的直觉极其干净：**用一次对称的“序列维 ↔ 注意力头维”转置（All-to-All），让每张卡只负责一部分注意力头，却看到 100% 完整的序列** `[A][B]`：
 
-1. **正向 All-to-All**（`scatter_idx=2, gather_idx=1`）：将 $Q, K, V$ 从序列切分形态 **`[B, S/U, H, D]`** 变换为头切分形态 **`[B, S, H/U, D]`**；
-2. **本地完整序列注意力**：各 rank 在完整的 $S$ 上对自己拥有的 $H/U$ 个头调用标准 `AttentionImpl`（零算法近似、无缝复用任意 FlashAttention 内核！）；
-3. **逆向 All-to-All**（`scatter_idx=1, gather_idx=2`）：将输出 $O$ 从 **`[B, S, H/U, D]`** 还原回 **`[B, S/U, H, D]`**，继续后续投影与 MLP 层。
+1. **正向 All-to-All**（`scatter_idx=2, gather_idx=1`）：把 $Q, K, V$ 从序列切分 **`[B, S/U, H, D]`** 变成头切分 **`[B, S, H/U, D]`**；
+2. **本地完整序列注意力**：各卡在完整序列 $S$ 上对自己拥有的 $H/U$ 个头直接调标准 `AttentionImpl`（零算法近似、全内核通用）；
+3. **逆向 All-to-All**（`scatter_idx=1, gather_idx=2`）：把输出 $O$ 从 **`[B, S, H/U, D]`** 还原回 **`[B, S/U, H, D]`**，继续后续 MLP。
 
-- **双流 Joint Attention 语义** `[A]`：当 `AttentionMetadata` 携带文本流 `joint_*` 时，默认 `joint_key`/`joint_value` 在 SP rank 间全量复制，每卡仅按自身的 Ulysses head rank 切出对应的 $H/U$ 个头再与图像序列拼接；如果显式标记了 **`AttentionMetadata.joint_sharded`**，则文本流本身也沿序列维切分，并随图像 $Q/K/V$ 一同经历正向与逆向 All-to-All `[A]`。
-- **传输后端自动探测（`ulysses_a2a_backend`: `auto` / `nccl` / `copy_engine`）** `[A][B]`：
-  - CUDA 下 `a2a_permute` 将 Copy-Engine 融合 All-to-All 封装为带有 `register_fake` 的纯函数式自定义算子（`ulysses_qkv_ce` / `ulysses_o_rev`），确保 `torch.compile` 保持**零 graph break**；
-  - `auto` 模式遵循 vLLM `CustomAllreduce` 的严苛准入条件：单机 NVIDIA CUDA、超过 2 卡须全 NVLink 互联（或 2 卡支持 PCIe P2P）、GPU P2P + `torch.distributed._symmetric_memory` 可用、严格纯 Ulysses 且未开启 CUDA Graph，并在全组一次性探测后**按最弱节点达成一致**（注：Qwen-Image-2.1 与 Turbo 在 CUDA 上默认走 NCCL，除非显式开启 `ulysses_overlap_chunks > 0`）`[A][B]`。
-
-#### 2. Packed QKV 融合交换（`VLLM_OMNI_PACKED_QKV=1`）与 ROCm Triton Staging
-标准 Ulysses 正向需要对 $Q$、$K$、$V$ 连续发起 **3 次**独立 `all_to_all_single`（加上逆向 $O$ 共 4 次）。开启平台中立开关 **`VLLM_OMNI_PACKED_QKV=1`**（默认关闭，须全 Ulysses 组一致）后 `[A][B]`：
-- 在 strict 模式下，对于等形、同 dtype/device、无梯度且未启用 `gate_compress` 的 $Q/K/V$，先拷入 destination-major 线协议缓冲 **`[world_size, B, S_local, H_local, 3, D]`**，以 **1 次正向 + 1 次逆向** `all_to_all_single` 替代 3 次正向 + 1 次逆向（完全保持多 batch、掩码与前后置 joint 语义不变）。
-- **官方实测警示 `[B]`**：合包虽减少了集体通信启动次数，但引入了更大的单次消息与额外 staging 拷贝开销——二者可能互相抵消甚至倒挂，**严禁想当然开启，务必在目标模型与硬件上实测对比**。
-- **ROCm 实验性 Triton 融合 Staging（`VLLM_OMNI_ROCM_FUSED_QKV_PACK=1`）** `[A][B]`：针对 AMD ROCm，用 **1 个融合 pack kernel** 替代 3 次输入拷贝、**1 个融合 unpack kernel** 替代 3 次输出物化（限制条件：BF16/FP16/FP32/int32 正步长且在 32 位地址跨度内的张量；不融合前方的 QKV 投影 GEMM）。
-
-#### 3. 实验性 UAA（`ulysses_mode="advanced_uaa"`）vs `auto_pad=True`
-
-**核心痛点**：Strict Ulysses 有两条死板的整除约束——序列总长 $S$ 和注意力头数 $H$ **必须同时被 `ulysses_degree` 整除**。但现实模型偏偏不守规矩：例如 **`Tongyi-MAI/Z-Image-Turbo`** 拥有 **$H = 30$ 个注意力头**，一旦部署到 4 卡（`ulysses_degree = 4`），$30 \bmod 4 = 2 \neq 0$，Strict Ulysses 当场罢工 `[B]`！
+**遇到头数或序列除不尽怎么办？（以 Z-Image-Turbo 30 头配 4 卡为例）** Strict Ulysses 死板地要求序列长 $S$ 和注意力头数 $H$ 同时被 `ulysses_degree` 整除。但 **`Tongyi-MAI/Z-Image-Turbo`** 偏偏有 **$H = 30$ 个头**，落到 4 卡上 $30 \bmod 4 = 2 \neq 0$，Strict Ulysses 当场罢工 `[B]`！
 
 | 维度 | 传统 `auto_pad=True`（`_sp_plan` 序列补零） | 实验性 **`ulysses_mode="advanced_uaa"`**（Ulysses Anything Attention） |
 | :--- | :--- | :--- |
@@ -144,43 +108,62 @@ Ulysses 的核心直觉是**用一次对称的“序列维 ↔ 注意力头维�
 | **解决头数不整除**（如 30 头 / 4 卡） | **完全无法解决** `[B]` | 若 `head_cnt % ulysses_degree != 0`，仅在 Ulysses 交换内部将头维临时补齐至 `ulysses_degree` 的下一个倍数（30 → 32，每卡算 8 头），逆向 All-to-All 后切去多出的 2 个临时填充头（同样无缝覆盖 `joint_*` 张量）`[A][B]` |
 | **注意力后端限制** | 仅 `TORCH_SDPA` 与 `FLASH_ATTN` 支持；配合 `mask_sp_padding=True` 会落入较慢的 varlen 路径 `[B]` | 无需掩码补齐，全内核通用 `[B]` |
 
+<details class="ch02-note">
+<summary>核对双流 Joint 语义、<code>copy_engine</code> 自动探测与 <code>VLLM_OMNI_PACKED_QKV</code> 开关细节</summary>
+
+- **双流 Joint Attention 语义** `[A]`：当 `AttentionMetadata` 携带文本流 `joint_*` 时，默认 `joint_key`/`joint_value` 在 SP rank 间全量复制，每卡仅按 Ulysses head rank 切出对应的 $H/U$ 个头再与图像拼接；若显式标记 **`AttentionMetadata.joint_sharded`**，则文本流本身也沿序列维切分并随图像一同参与正/逆 All-to-All。
+- **传输后端自动探测（`ulysses_a2a_backend`: `auto` / `nccl` / `copy_engine`）** `[A][B]`：CUDA 下 `a2a_permute` 将 Copy-Engine 融合 All-to-All 封装为带 `register_fake` 的纯函数式自定义算子（`ulysses_qkv_ce` / `ulysses_o_rev`），确保 `torch.compile` **零 graph break**；`auto` 遵循 vLLM `CustomAllreduce` 准入条件（单机 CUDA、>2 卡须全 NVLink 或 2 卡 PCIe P2P、GPU P2P + `torch.distributed._symmetric_memory` 可用、严格纯 Ulysses 且未开 CUDA Graph），全组一次性探测后按最弱节点一致（注：Qwen-Image-2.1 与 Turbo 在 CUDA 上默认走 NCCL，除非显式开启 `ulysses_overlap_chunks > 0`）。
+- **Packed QKV 融合交换（`VLLM_OMNI_PACKED_QKV=1`，默认关）** `[A][B]`：标准 Ulysses 正向需对 $Q, K, V$ 发 **3 次**独立 `all_to_all_single`（加逆向 $O$ 共 4 次）。开启该平台中立开关后（须全组一致），在 strict 模式下对等形、同 dtype/device、无梯度且未启 `gate_compress` 的 $Q/K/V$ 拷入 destination-major 线协议缓冲 **`[world_size, B, S_local, H_local, 3, D]`**，以 **1 正 + 1 逆** 替代 3 正 + 1 逆。**官方实测警示 `[B]`**：合包减少通信启动次数，但引入了更大的单次消息与 staging 拷贝开销——二者可能抵消甚至倒挂，**务必在目标模型与硬件上实测对比**。
+- **ROCm 实验性 Triton 融合 Staging（`VLLM_OMNI_ROCM_FUSED_QKV_PACK=1`）** `[A][B]`：用 **1 个融合 pack kernel** 替代 3 次输入拷贝、**1 个融合 unpack kernel** 替代 3 次输出物化（限 BF16/FP16/FP32/int32 正步长且在 32 位地址跨度内；不融合前方 QKV 投影 GEMM）。
+
+</details>
+
 ---
 
-### 4.2 Ring Attention、Hybrid USP 与 2D `Ulysses × AllGather-KV`
+### 3.2 Ring Attention、Hybrid USP 与 2D `Ulysses × AllGather-KV`
 
-当卡数继续扩大（例如 8 卡或跨节点），或者模型的注意力头数 $H$ 较小（例如 GQA 模型 KV 头很少）时，Ulysses 会撞上 $U \le H$ 的头数上限和跨节点 All-to-All 带宽墙。vLLM-Omni 为此提供了三种高阶拓扑：
+当卡数扩大到 8 卡或跨节点、或者模型 KV 头数很少时，Ulysses 会撞上 $U \le H$ 的头数上限和跨机 All-to-All 带宽墙。vLLM-Omni 提供三种高阶拓扑：
 
 #### 1. Ring Attention（`RingParallelAttention` + `RingFlashAttnFunc`）
-- **核心机制**：全程保持序列维切分 **`[B, S/R, H, D]`**，不切分注意力头。各卡组成逻辑环，通过 $R-1$ 步环形 P2P 通信轮转 $K/V$ 块；每步对本地 $Q$ 与刚收到的远端 $K/V$ 块调用支持返回 Softmax Log-Sum-Exp（LSE）的注意力内核——覆盖 **FA2、Hopper/SAIL PPU FA3、Blackwell FA4/vLLM bundled FA、AITER、FlashInfer 与 PyTorch SDPA** `[A][B]`。
-- **CUDA 融合 LSE 归并**：推理路径通过 **`try_fused_ring_merge`** 将每步块输出与归一化 `(B, S, H, 1)` LSE 融合为 FP32 累加更新，避免多步显存反复读写与数值精度损失 `[A]`。
-- **双流、编译与后缀裁剪** `[A][B]`：
-  - 双流模型将 `joint_query` 拼入图像 `query`，而 `joint_key`/`joint_value` 独立保留在 metadata 中充当 Ring 内核的静态前缀；
-  - 在 PyTorch $\ge 2.14$ 上支持通过 **`TORCHDYNAMO_ENABLE_P2P_COMPILATION=1`** 开启实验性原生 P2P 编译；
-  - **重要限制**：Ring **不支持任意 `attention_mask`**，因此与 `auto_pad=True` 不兼容；若模型存在连续后缀填充，可发布全局 **`valid_kv_length`** 前缀，由 Ring 对每个轮转到达的 $K/V$ 块执行裁剪 `[B]`。
+
+**先看直觉：把 $K/V$ 当作“接力棒”沿逻辑环击鼓传花，配合 Online Softmax LSE 边传边算。** `[B][D]`
+
+与 Ulysses 互换序列和头不同，Ring Attention 全程把本地查询 $Q_i$ 死死**钉在本地显卡上**（形状始终为 `[B, S/R, H, D]`，不切分头），只让键值对 $(K_j, V_j)$ 沿 $R$ 张卡组成的逻辑环逐拍传 $R-1$ 步：第 $t$ 拍一边拿本地 $Q_i$ 和刚收到的 $(K_j, V_j)$ 算局部注意力，一边异步把 $(K_j, V_j)$ 发给下一张卡。以 **4 卡逻辑环（$R=4$）** 为例，4 拍无重复扫完 100% 全局 $K/V$：
+
+| 轮转拍次 | Rank 0（本地 $Q_0$）计算块 | Rank 1（本地 $Q_1$）计算块 | Rank 2（本地 $Q_2$）计算块 | Rank 3（本地 $Q_3$）计算块 | 后台并行 P2P 环传动作 |
+| :---: | :---: | :---: | :---: | :---: | :--- |
+| **Step 0** | $(K_0, V_0)$ | $(K_1, V_1)$ | $(K_2, V_2)$ | $(K_3, V_3)$ | 各卡异步将当前 $(K, V)$ 发往下一跳 $(r+1)\bmod 4$ |
+| **Step 1** | $(K_3, V_3)$ | $(K_0, V_0)$ | $(K_1, V_1)$ | $(K_2, V_2)$ | 异步轮转下一块，与本地 FlashAttention 重叠 |
+| **Step 2** | $(K_2, V_2)$ | $(K_3, V_3)$ | $(K_0, V_0)$ | $(K_1, V_1)$ | 异步轮转最后一块，与本地 FlashAttention 重叠 |
+| **Step 3** | $(K_1, V_1)$ | $(K_2, V_2)$ | $(K_3, V_3)$ | $(K_0, V_0)$ | 末拍无需再发，完成全部 $4$ 块全局归一化输出 |
+
+**没看全 $K/V$ 怎么能边算边合并？—— Online Softmax LSE 归一化。** 只要单卡内核在返回当前块局部输出 $O_b$ 时附带标量对数分母 **LSE**（Log-Sum-Exp，$\ell_b = \log \sum_k e^{s_{b,k}}$），就能在 FP32 中按权重精确并入历史累加态 $(O_{\text{acc}}, \ell_{\text{acc}})$，无需回看旧块 `[B][D]`：
+$$\ell_{\text{new}} = \operatorname{logaddexp}(\ell_{\text{acc}}, \ell_b), \qquad O_{\text{new}} = O_{\text{acc}}\cdot e^{\ell_{\text{acc}}-\ell_{\text{new}}} + O_b\cdot e^{\ell_b-\ell_{\text{new}}}$$
+
+vLLM-Omni 在推理路径中通过 **`try_fused_ring_merge`** 把上述 FP32 重标定融合为单次累加更新（支持返回 LSE 的 **FA2、Hopper/SAIL PPU FA3、Blackwell FA4/vLLM bundled FA、AITER、FlashInfer 与 PyTorch SDPA**）`[A][B]`。注意 Ring **不支持任意 `attention_mask`**（与 `auto_pad=True` 不兼容）；若存在连续后缀填充，须发布全局 **`valid_kv_length`** 由 Ring 逐块裁剪 `[B]`（双流模型将 `joint_query` 拼入图像 `query`，`joint_key`/`joint_value` 作为静态前缀保留；PyTorch $\ge 2.14$ 支持实验性 `TORCHDYNAMO_ENABLE_P2P_COMPILATION=1` `[A][B]`）。
 
 #### 2. Hybrid SP / USP（`ulysses_degree × ring_degree`）
-- 将卡群划分为二维网格（例如 4 卡 `2×2` 或 8 卡 `4×2`）：**机内高带宽 NVLink/HCCS 跑内层 Ulysses**（延迟低、吞吐高），**外层/跨机跑 Ring 轮转 K/V**（绕开头数上限与全互联 All-to-All 拥塞）`[B]`。
-- **容易踩坑的硬性形状约束** `[A][B]`：即便同时启用了 `ulysses_mode="advanced_uaa"`，Ring 层仍然强制要求**同一 Ring 组内所有 rank 在 Ulysses 交换后观察到完全一致的 post-Ulysses 序列长度 `S_global`**！UAA 会在进入 Ring 之前显式校验各 rank 的 `S_global`，一旦不一致立即报错拦截。
+将卡群拆成二维网格：**机内高带宽 NVLink/HCCS 跑内层 Ulysses，外层/跨机跑 Ring 轮转 $K/V$** `[B]`。注意一个容易踩坑的硬约束：即便开了 `ulysses_mode="advanced_uaa"`，Ring 层依然强制要求**同一 Ring 组内各 rank 在 Ulysses 交换后看到完全一致的 post-Ulysses 序列长度 `S_global`**，不一致则在进入 Ring 前立即报错拦截 `[A][B]`。
 
 #### 3. 2D 替代拓扑：`Ulysses × AllGather-KV`（`ulysses_degree × allgather_degree`, `ring_degree=1`）
-某些高级稀疏注意力后端（特别是需要根据完整全局序列动态计算**稀疏掩码**的内核）无法接受 Ring Attention 每次只看局部 $K/V$ 块的增量语义——它们需要**稳定的全局 $K/V$ 索引** `[B]`。
+某些稀疏注意力内核需要基于完整全局序列计算动态稀疏掩码，无法接受 Ring 逐块增量的语义——它们要**稳定的全局 $K/V$ 索引** `[B]`。`UlyssesAllGatherKVParallelAttention` 先在机内做 Ulysses，再沿跨组维度把 $K/V$ 全量拼齐，同时保持 $Q$ 本地切分 `[A][B]`：
+$$[B, \frac{S}{U\cdot A}, H, D] \xrightarrow[\texttt{defer\_joint=True}]{\text{Ulysses A2A}} [B, \frac{S}{A}, \frac{H}{U}, D] \xrightarrow{\text{AllGather } K/V} K,V:[B, S, \frac{H}{U}, D] \xrightarrow{\text{Local-}Q/\text{Global-}KV} [B, \frac{S}{A}, \frac{H}{U}, D] \xrightarrow{\text{Rev Ulysses}} [B, \frac{S}{U\cdot A}, H, D]$$
 
-为此，vLLM-Omni 实现了二维替代方案 **`UlyssesAllGatherKVParallelAttention`** `[A][B]`：
-- **严格 Rank 映射不变量（`build_ulysses_allgather_rank_groups`）** `[A]`：对 SP 组内位置 $p \in [0, U\cdot A)$，映射规则为：
-  $$\text{ulysses\_rank} = p \bmod U, \qquad \text{allgather\_rank} = \lfloor p / U \rfloor$$
-  以 4 卡（`U=2, A=2`）为例：SP 组 `[0, 1, 2, 3]` 切分为连续 Ulysses 组 `[0, 1]`、`[2, 3]` 与步长为 $U=2$ 的 AllGather 组 `[0, 2]`、`[1, 3]`。这样每个 Ulysses 组先拼出连续的子序列段，随后 AllGather 组按序一拼即还原完整的无乱序全局序列！
-- **五步数据流与 `defer_joint=True` 技巧** `[A][B]`：
-  $$[B, \frac{S}{U\cdot A}, H, D] \xrightarrow[\texttt{defer\_joint=True}]{\text{Ulysses A2A}} [B, \frac{S}{A}, \frac{H}{U}, D] \xrightarrow{\text{AllGather } K/V} K,V:[B, S, \frac{H}{U}, D] \xrightarrow{\text{Local-}Q/\text{Global-}KV} [B, \frac{S}{A}, \frac{H}{U}, D] \xrightarrow{\text{Rev Ulysses}} [B, \frac{S}{U\cdot A}, H, D]$$
-  注意 Ulysses 阶段特意设置 **`defer_joint=True`**，推迟拼接文本 `joint_key/value`，避免文本在随后的 AllGather 阶段被荒谬地重复复制 $A$ 份！
-- **五大约束** `[A][B]`：不支持三维度叠加（必须 `ring_degree = 1`）、仅限非因果注意力、要求各 rank 序列等长（或 `auto_pad` + 全局 2D mask / `mask_sp_padding=True`）、不支持 Scheduler-paged KV、不支持 `TRTLLM_ATTN`。
+这里有一个极巧的防呆设计：**Ulysses 阶段特意设置 `defer_joint=True`**，推迟拼接文本 `joint_key/value`，避免文本在随后的 AllGather 阶段被荒谬地重复复制 $A$ 份 `[A][B]`！
+
+<details class="ch02-note">
+<summary>核对 <code>Ulysses × AllGather-KV</code> Rank 布局公式与五大约束</summary>
+
+- **严格 Rank 映射不变量（`build_ulysses_allgather_rank_groups`）** `[A]`：对 SP 组内位置 $p \in [0, U\cdot A)$，映射为 $\text{ulysses\_rank} = p \bmod U$、$\text{allgather\_rank} = \lfloor p / U \rfloor$。以 4 卡（`U=2, A=2`）为例：连续 Ulysses 组 `[0, 1]`、`[2, 3]` 先拼出连续子段，步长 $U=2$ 的 AllGather 组 `[0, 2]`、`[1, 3]` 再按序一拼即还原无乱序全局序列。
+- **五大硬约束** `[A][B]`：不支持三维度叠加（必须 `ring_degree = 1`）、仅限非因果注意力、要求各 rank 序列等长（或 `auto_pad` + 全局 2D mask / `mask_sp_padding=True`）、不支持 Scheduler-paged KV、不支持 `TRTLLM_ATTN`。
+
+</details>
 
 ---
 
-## 5. 硬件级通信-计算重叠对决：CUDA 零 SM Copy-Engine vs Ascend NPU
+## 4. 硬件级重叠对决：为什么 CUDA 能做到“0 SM 抢占”，而 Ascend NPU 必须“非对称同步”？
 
-即使有了 Ulysses 和 Ring，如果在传统 NCCL / HCCL 上做“通信-计算重叠（把通信放到侧流、Attention 放到计算流同时跑）”，很快就会撞上一堵残酷的微架构墙：**传统集体通信内核本身就要占用大量 SM（Streaming Multiprocessors）或 AI Core 算力来搬运和规约数据**！当你把通信与占满 SM 的 FlashAttention 并行启动时，二者在片上争抢 SM 与寄存器，结果往往是“通信没藏住、Attention 还变慢了” `[A][B]`！
-
-vLLM-Omni 在 **NVIDIA CUDA** 与 **Huawei Ascend NPU** 上分别沿着各自芯片的硬件原语，演进出了截然不同的两条巅峰工程路线。
+把通信放到侧流、Attention 放到计算流同时跑，很快会撞上一堵微架构墙：**传统 NCCL / HCCL 集合内核本身就要吃掉大量 SM 或 AI Core 算力搬运数据**。vLLM-Omni 在 **NVIDIA CUDA** 与 **Huawei Ascend NPU** 上分别顺应各自硅片原语，演化出两条截然不同的底层工程路线 `[A][B]`。
 
 ```arch:sp-cuda-vs-ascend
 ```
@@ -188,44 +171,33 @@ vLLM-Omni 在 **NVIDIA CUDA** 与 **Huawei Ascend NPU** 上分别沿着各自芯
 > [!WARNING]
 > **双平台共通硬边界**：开启 **CUDA/Device Graph Capture** 会**同时禁用 CUDA 与 Ascend NPU 两种 Ulysses 重叠路径** `[B]`。
 
-### 5.1 NVIDIA CUDA：真正的“零 SM 抢占”Copy-Engine 重叠
+### 4.1 NVIDIA CUDA：独立 DMA Copy Engine + 无内核信号量，实现真正“0 SM 抢占”
 
-NVIDIA GPU 硬件上有独立于 SM 计算阵列之外的异步 **DMA Copy Engine**，并且驱动支持无需启动 GPU kernel 即可在流上读写内存信号量的 **Stream Memory Operations**（`cuStreamWriteValue32` / `cuStreamWaitValue32`）。vLLM-Omni 把这两项硬件特性榨到了极致 `[A]`：
+NVIDIA GPU 上有独立于 SM 阵列的异步 **DMA Copy Engine**，驱动也提供无需启动 GPU kernel 的 **Stream Memory Operations**（`cuStreamWriteValue32` / `cuStreamWaitValue32`）。vLLM-Omni 用这两项特性实现了两条零 SM 抢占通道 `[A]`：
 
-#### 1. `CEOverlapUlysses`（`--ulysses-overlap-chunks N`） `[A]`
-- **头分块流水线**：将每卡本地负责的注意力头均分为 `chunks` 组。借助对称内存与跨卡 DMA，当计算流正在算第 `c` 个 chunk 的 FlashAttention 时，Copy Engine 正在后台同步接收第 `c+1` 块的输入 $Q/K/V$，同时把第 `c-1` 块刚算完的 $O$ 写回对端显卡！
-- **0 SM 抢占机制**：
-  - 跨卡传输全部经由每个 peer 独立的 **`t_in` / `t_out` 流**调用 **`cudaMemcpy2DAsync`** 直写对端对称内存（每 peer 独立流以重叠单次操作启动延迟）；
-  - 跨卡栅栏同步完全由硬件级 **`cuStreamWriteValue32` / `cuStreamWaitValue32`** 完成，**整个交换与同步过程占用 0 个 SM**，绝不从 FlashAttention 手里抢走哪怕一个 Warp！
-- **一个反直觉的精妙细节——本卡自环行必须留在计算流** `[A]`：在同一张卡内部执行“自己拷贝给自己”的 strided copy 时，CUDA 驱动底层并不是用 Copy Engine，而是派发一个 **SM kernel**。如果把它放到侧流里，就会被占满 SM 的 FlashAttention 活活饿死！因此 `CEOverlapUlysses` 刻意把本卡自身行留在**主计算流**执行（输入在首块之前做一次 strided copy，各块输出紧随该块注意力完成立即拷贝）。
-- **Epoch 无锁状态机与零拷贝工作区** `[A]`：
-  - 对称内存头部放置单调递增的 `uint32` epoch 标志数组：**`READY[N]`**（声明本卡接收区可安全写入）、**`IN[chunks][N]`**（声明对端第 `c` 块输入已落位）、**`OUT[N]`**（声明对端全部块输出已落位）；
-  - 共享工作区全组锁步**只增不缩**（遇到混合分辨率请求不反复重分配），并且采用**零 copy-out 设计**——调用方直接读取工作区视图，直到下一次交换确认前一次计算彻底消费完毕后才发布下一 epoch 的 `READY`；
-- **逐内核首调精确性守卫（Exactness Guard）** `[A][B]`：首次遇到某种注意力内核与张量形状组合时，全部 rank 会同时跑一遍重叠路径与标准参考路径，**仅当所有 rank 输出逐 bit 完全一致（bit-identical）时**，才将判定结果记入 `VERDICTS` 保留重叠！
+1. **Ulysses 零 SM 重叠（`CEOverlapUlysses`, `--ulysses-overlap-chunks N`）**：把本地头均分为 `chunks` 组——当计算流算第 `c` 块 FlashAttention 时，Copy Engine 通过每 peer 独立的 `t_in`/`t_out` 流调用 `cudaMemcpy2DAsync` 后台接收第 `c+1` 块 $Q/K/V$ 并写回第 `c-1` 块 $O$；跨卡栅栏全靠 `cuStreamWriteValue32`/`WaitValue32` 完成，**占用 0 个 SM**，不抢 FlashAttention 一个 Warp `[A]`！
+   - **反直觉细节——本卡自环行必须留在主计算流**：同卡内做“自己拷给自己”的 strided copy 时，CUDA 驱动派发的是 **SM kernel** 而非 Copy Engine；若放进侧流会被占满 SM 的 FlashAttention 活活饿死，因此本卡自身行刻意留在主计算流执行 `[A]`。
+2. **Ring NVLink 双缓冲 DMA（`VLLM_OMNI_RING_CE_TRANSPORT=1`, `ring/ce_transport.py`）**：用 NVLink DMA `cudaMemcpyAsync` 把 $K/V$ 块直接写入后继卡（`succ`）的双缓冲对称内存 **`[2 slots][K, V][B, S_local, H, D]`**，SM 上只残留极轻单 warp 信号核 `[A]`。Wan2.2 720p BF16 下，`ring_degree = 8`（$S_{\text{local}} = 9450$）每卡双缓冲仅占 **`387 MB`**，`ring_degree = 2` 约 **`1.55 GB`**；靠 `FREE[j]`/`READY[j]` 乒乓交替，全程零额外 staging 拷贝 `[A]`。
 
-#### 2. Ring Copy-Engine K/V 传输（`VLLM_OMNI_RING_CE_TRANSPORT=1`, `ring/ce_transport.py`） `[A]`
-- **根治 Ring SM 抢占**：传统 `RingComm` 用 NCCL send/recv 与 FlashAttention 重叠，NCCL kernel 抢占 SM 拖慢注意力内核。开启 `VLLM_OMNI_RING_CE_TRANSPORT=1` 后，Ring 改由 NVLink 上的 DMA **`cudaMemcpyAsync`** 直接把 $K/V$ 块写进后继卡（`succ`）的双缓冲对称内存 **`[2 slots][K, V][B, S_local, H, D]`**，SM 上仅残留极轻量的单 warp 信号核 `[A]`。
-- **显存预算实数** `[A]`：以 Wan2.2 720p BF16 为例，在 `ring_degree = 8`（$S_{\text{local}} = 9450$）下每卡对称双缓冲仅占 **`387 MB`**；在 `ring_degree = 2` 下约占 **`1.55 GB`**。
-- **双槽位零中转流水**：依靠 **`FREE[j]`** 与 **`READY[j]`** 两组标志位交替乒乓——在 step $s$ 中，注意力直接从 `slot (s % 2)` 读取当前 $K/V$ 参与计算，同时 Copy Engine 直接从同一个槽位把数据转发写入后继卡的另一个空槽位（step 0 读取本地 $K/V$ 并直写后继 `slot 1`），全程零额外 staging 拷贝 `[A]`。
+<details class="ch02-note">
+<summary>核对 <code>CEOverlapUlysses</code> Epoch 状态机、零拷贝工作区与 bit-identical 守卫</summary>
+
+- **Epoch 无锁状态机**：对称内存头部放置单调递增的 `uint32` epoch 标志数组：`READY[N]`（本卡接收区可安全写入）、`IN[chunks][N]`（对端第 `c` 块输入已落位）、`OUT[N]`（对端全部块输出已落位）`[A]`。
+- **只增不缩的零拷贝工作区**：共享工作区全组锁步只增不缩（混合分辨率请求不反复重分配），采用零 copy-out 设计——调用方直接读工作区视图，直到下一次交换确认前次计算彻底消费完才发布下一 epoch 的 `READY` `[A]`。
+- **首调 bit-identical 精确性守卫（`VERDICTS`）**：首次遇到某种注意力内核与张量形状组合时，全部 rank 同时跑一遍重叠路径与标准参考路径，**仅当所有 rank 输出逐 bit 完全一致时**，才写入 `VERDICTS` 保留重叠 `[A][B]`。
+
+</details>
 
 ---
 
-### 5.2 Huawei Ascend NPU：顺应芯片原语的四重差异化实现
+### 4.2 Huawei Ascend NPU：为什么必须“非对称同步”，又怎么用 `[2, 10, 2]` 破 `0.2 ms` 启动税？
 
-如果把 CUDA 的 `CEOverlapUlysses` 生搬硬套到华为昇腾 NPU 上，第一行就会撞墙：**Ascend NPU 既没有 NVIDIA 独立的异步 DMA Copy Engine 语义，也不提供 Stream Memory Operations（`cuStreamWriteValue32`/`WaitValue32`）** `[A][B]`。vLLM-Omni 团队没有强行模拟不存在的硬件，而是沿着 Ascend 910B / A5 的真实软件栈（实测基线 `torch_npu 2.10.0.post7`, `torch 2.10.0`, 单 HCCS 域）打造了一套极具硬件洞察力的原生实现 `[A][B]`：
+把 CUDA 的 `CEOverlapUlysses` 硬搬到昇腾 NPU 上第一行就会撞墙：**Ascend NPU 既没有独立异步 DMA Copy Engine 语义，也不提供 `cuStreamWriteValue32`/`WaitValue32`** `[A][B]`。vLLM-Omni 基于真实硬件栈（实测基线 `torch_npu 2.10.0.post7`, `torch 2.10.0`, 单 HCCS 域）打造了四重原生特化 `[A][B]`：
 
-#### 1. 对称内存 Ulysses：`NPUUlyssesSymmetricMemory`（Triton-Ascend + NPUSHMEM） `[A][B]`
-- **纯 Python 栈实现**：基于 **Python + Triton-Ascend**（无需维护仓库内 C++/AscendC 编译扩展）+ TorchNPU **NPUSHMEM** 分配器（`symm_mem.empty` + `rendezvous`）+ `cann-shmem` wheel / `libshmem.so`，内核直接读取对端对称内存并写入最终注意力布局。
-- **严苛运行时契约**：
-  1. 仅支持 **eager 执行**；
-  2. 仅支持 strict Ulysses（`ulysses_degree > 1, ring_degree = 1, allgather_degree = 1`）；
-  3. Ulysses 组必须覆盖**同一 HCCS 域内按完全相同顺序排列的全部 `WORLD` rank**（因受限于 `WORLD` 级 barrier，NPU 策略工厂**显式拒绝将其与 `Ulysses × AllGather-KV` 组合**）；
-  4. 单流对称发起；每次交换前置 **publication barrier**、后置 **reuse barrier**；输出返回**自有存储**（非 CUDA 式零拷贝视图），且可增长的共享 staging 区必须在销毁 Process Group 前全组集体释放 `[A][B]`。
-
-#### 2. 侧流 HCCL 重叠：`NPUOverlapUlysses` 与“非对称跨流同步”陷阱 `[A][B]`
-对于不需要额外安装 `cann-shmem` 的默认 `auto`/`nccl` 路径，Ascend 通过在独立 **`torch.npu.Stream`** 侧流上发起异步 **HCCL `all_to_all_single(async_op=True)`** 来重叠头分块通信与主计算流上的注意力计算。
-
-这里隐藏着整份源码中最硬核、最容易踩爆的**硬件运行时不对称性（Asymmetric Cross-Stream Sync）** `[A][B]`：
+1. **最容易踩爆的硬件陷阱——双向非对称跨流同步（`NPUOverlapUlysses`）**：
+   默认 `auto`/`nccl` 路径在独立 **`torch.npu.Stream`** 侧流上发起异步 **HCCL `all_to_all_single(async_op=True)`** 重叠通信与计算。但两个方向的同步原语**绝不能对称写** `[A][B]`：
+   - **计算流 → 侧流**（等注意力算完 $O$ 再发逆向 HCCL）：用轻量 **`NPU Event`**，侧流能准确观测计算流记录的事件；
+   - **侧流 → 计算流**（等正向 HCCL 把下一块 $Q/K/V$ 收到再算注意力）：**严禁使用流事件！** 在 TorchNPU/HCCL 语义下，`async_op=True` 提交的集合任务**不被后续同流上的 stream event 观测**——误用 `wait_event` 会让计算流越过未完通信直接读脏数据！唯一正确写法是对 HCCL 返回句柄显式调用 **`Work.wait()`** `[A][B]`。
 
 ```mermaid
 sequenceDiagram
@@ -246,30 +218,32 @@ sequenceDiagram
     Main->>Main: 安全读取 QKV_c+1 并计算 Chunk c+1 注意力
 ```
 
-- **计算流 → 侧流**（等待注意力算完 O 再发逆向 HCCL）：使用 **`NPU Event`**，因为计算流上记录的 NPU Event 能被通信侧流准确观测；
-- **侧流 → 计算流**（等待正向 HCCL 把下一块 Q/K/V 收到再算注意力）：**绝对不能用流事件！** 在 TorchNPU/HCCL 底层语义下，`async_op=True` 提交的集合通信任务**不会被后续在同一流上记录的 stream event 所观测**——如果用 `wait_event`，计算流会立刻越过未完成的通信去读脏数据！唯一正确的同步方式是对 HCCL 返回的 `Work` 句柄显式调用 **`Work.wait()`** 保证流序（宿主机是否阻塞取决于具体运行时实现）`[A][B]`。
+2. **攻克 `0.2 ms` HCCL 启动税：`3 MiB` 门限 + `[2, 10, 2]` 异构头分块**：
+   单 HCCS 域每次 HCCL 自带约 **`0.2 ms`** 固定启动开销。张量太小硬拆块反而亏本，因此未指定分块时单 peer 单张量 **`< 3 MiB`** 自动跳过均分重叠 `[A][B]`。更绝的是，Ascend 独家支持异构分块 **`additional_config.ulysses_overlap_chunk_sizes`**（CUDA 传入会直接抛 `ValueError`）：以 MiniMax-H3 等 BSND（`[Batch, Seq, Num_heads, Head_dim]`）布局 `56` 头 / `4` 卡（每卡 `14` 头）为例，配 **`[2, 10, 2]`** 让首块 `2` 头最快起跑、中间 `10` 头大块摊薄 `0.2 ms` 启动税、尾块 `2` 头迅速排空（若个别层头数不匹配，仅该层安全回退标准交换并记一次告警）`[A][B]`！
+3. **Ascend A5 引擎硬互斥（`hccl_expansion_mode`）**：通过 `additional_config.hccl_expansion_mode` 可将 Ulysses 与 AllGather-KV 通信组切为 **`2`（AICPU）** 或 **`3`（AIV）**；在 **Ascend A5** 上 mode `3`（AIV）与原生 Ulysses 重叠硬件互斥，**强制要求 `ulysses_overlap_chunks = 0`**，开重叠必须显式设 **`2`（AICPU）**，建组前即校验拦截 `[A][B]`。
 
-#### 3. 克服 `0.2 ms` HCCL 启动税：`3 MiB` 门限与 `[2, 10, 2]` 异构头分块 `[A][B]`
-- **固定开销与小消息保护**：在单 HCCS 域上，每次 HCCL 集体通信自带约 **`0.2 ms`** 的固定启动开销。如果张量太小还要强行切块，多出来的多次 `0.2 ms` 启动税会彻底吃光重叠收益。因此当用户未指定显式分块大小时，若单 peer 单张量大小 **`< 3 MiB`**，系统**自动跳过均分重叠**退回单次标准交换 `[A][B]`。
-- **异构分块大小（Asymmetric Chunk Sizes）**：与 CUDA `CEOverlapUlysses` 仅支持均分头块（传入 `chunk_sizes` 会直接抛 `ValueError`）不同，Ascend 专门支持 **`additional_config.ulysses_overlap_chunk_sizes`** `[A][B]`！
-  - **经典调优实战（MiniMax-H3 等 BSND 布局）**：假设某层共 `56` 个头跑在 `4` 张 NPU 上，每卡分得 `14` 个头。如果均分 `[7, 7]`，首块通信等待和末块排空延迟都偏长；如果均分太多小块，每块又吃满 `0.2 ms` HCCL 启动税。配置 **`[2, 10, 2]`** 完美破局——首块仅 `2` 头让计算流最快起跑，中间 `10` 头大块彻底摊薄 `0.2 ms` 通信税并掩盖全部计算，末块 `2` 头让流水线迅速排空（框架按前缀和切分/还原；若模型中个别层的头数总和与列表不匹配，仅该层安全回退标准交换并记录一次告警）`[A][B]`！
+<details class="ch02-note">
+<summary>核对 Ascend 对称内存 <code>NPUUlyssesSymmetricMemory</code>（Triton-Ascend + NPUSHMEM）四项契约</summary>
 
-#### 4. `hccl_expansion_mode` 引擎选择与 Ascend A5 硬件互斥 `[A][B]`
-- Ascend 允许通过 **`additional_config.hccl_expansion_mode`** 覆写 Ulysses 与 AllGather-KV 通信组的底层执行引擎：
-  - **`2` = AICPU**
-  - **`3` = AIV**
-- **Ascend A5 强制校验规则**：在 **Ascend A5** 架构上，mode `3`（AIV）与原生 Ulysses 头分块重叠存在硬件资源/调度互斥，**强制要求 `ulysses_overlap_chunks = 0`**；如果需要在 Ascend A5 上启用原生 Ulysses 重叠，**必须显式选择 mode `2`（AICPU）**——Worker 会在创建通信组之前主动校验该组合，不合法则立即报错 `[B]`。
+- **纯 Python 栈实现**：基于 **Python + Triton-Ascend**（无需维护仓库 C++/AscendC 编译扩展）+ TorchNPU **NPUSHMEM** 分配器（`symm_mem.empty` + `rendezvous`）+ `cann-shmem` wheel / `libshmem.so`，内核直读对端对称内存并写入最终注意力布局 `[A][B]`。
+- **四项严苛运行时契约** `[A][B]`：
+  1. 仅支持 **eager 执行**；
+  2. 仅支持 strict Ulysses（`ulysses_degree > 1, ring_degree = 1, allgather_degree = 1`）；
+  3. Ulysses 组必须覆盖**同一 HCCS 域内按完全相同顺序排列的全部 `WORLD` rank**（因受限于 `WORLD` 级 barrier，NPU 策略工厂**显式拒绝将其与 `Ulysses × AllGather-KV` 组合**）；
+  4. 单流对称发起；每次交换前置 **publication barrier**、后置 **reuse barrier**；输出返回**自有存储**（非 CUDA 式零拷贝视图），可增长共享 staging 区须在销毁 Process Group 前全组集体释放。
 
-读者可以在下方交互计算器中切换 NVIDIA H200 与 Ascend 910B/A5，调整 `ulysses_degree`、`ring_degree`、序列长度与隐藏维，直观看到每 chunk 传输 MiB 大小、`3 MiB` 门限触发线、`0.2 ms` 通信成本与双平台同步时间线差异：
+</details>
+
+试着在下方交互计算器里切换 NVIDIA H200 与 Ascend 910B/A5，拖动并行度与序列长度，直接看每块传输 MiB、`3 MiB` 门限触发线与双平台同步时间线差异：
 
 ```widget:sp-overlap-calc
 ```
 
 ---
 
-## 6. 全景对照：NVIDIA CUDA vs Huawei Ascend NPU 跨子系统总表
+## 5. 全景对照：NVIDIA CUDA vs Huawei Ascend NPU 跨子系统总表
 
-将 [第 05 章](./05_Diffusion_Runtime与Continuous_Batching.md)、[第 06 章](./06_MixFusion混合分辨率批处理原理与实测.md) 与本章的底层差异收束为一张生产部署速查矩阵 `[A][B]`：
+把 [第 05 章](./05_Diffusion_Runtime与Continuous_Batching.md)、[第 06 章](./06_MixFusion混合分辨率批处理原理与实测.md) 与本章的底层差异收束为一张生产部署速查矩阵 `[A][B]`：
 
 | 差异维度 | NVIDIA CUDA 实现 | Huawei Ascend NPU 实现 | 根本硬件/运行时动因 |
 | :--- | :--- | :--- | :--- |
@@ -283,7 +257,7 @@ sequenceDiagram
 
 ---
 
-## 7. 第二篇总结与通向第三篇
+## 6. 第二篇总结与通向第三篇
 
 至此，本书第二篇（[第 02 章](./02_vLLM-Omni演进与Stage_Graph范式.md) 至本章）完整解剖了 **vLLM-Omni** 的全栈架构——从 5 层 `resolve_omni_config()` 与事件驱动 Orchestrator、`StagePool` 与 7 种 D2H2D `OmniConnector`、Qwen3-Omni 6 层优化复盘，一直深入到 Diffusion Runtime、Step Continuous Batching、MixFusion 与异构硬件 Sequence Parallel。我们看到了 vLLM-Omni 极强的**工作负载广度（79 条模型线）与多芯片底层工程深度（CUDA 零 SM Copy-Engine 到 Ascend NPU Triton-Ascend / NPUSHMEM / 侧流 HCCL）**，也如实记录了它的结构性权衡（D2H2D 连接器、Step Mode 暂不兼容 Cache/异步输出、MixFusion 与 SP 互斥）。
 

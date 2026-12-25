@@ -11,9 +11,13 @@
 
   const REPO_URL = "https://github.com/yuancaoyaoHW/omni-serving-book";
   const BASE_TITLE = "全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni";
-  const STORAGE_THEME = "omni26_theme";
+  const STORAGE_THEME = "omni26_theme_v2";
   const STORAGE_READ = "omni26_read_chapters";
   const STORAGE_MINIMAP = "omni26_minimap_collapsed";
+  const THEME_ICON_MOON =
+    '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 9.6A5.5 5.5 0 1 1 6.4 2.5a4.4 4.4 0 0 0 7.1 7.1Z"/></svg>';
+  const THEME_ICON_SUN =
+    '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>';
   const LAB_TITLES = {
     topology: "Lab 1 · 全模态 SPG 拓扑解剖器",
     vram: "Lab 2 · SPG 显存与 MPS 副本预算器",
@@ -206,52 +210,60 @@
       fontFamily: MERMAID_FONT,
       fontSize: "14px",
       background: "#ffffff",
-      primaryColor: "#eef4fb",
-      primaryBorderColor: "#8aa6c8",
-      primaryTextColor: "#1f2328",
-      secondaryColor: "#f3f6f9",
+      primaryColor: "#f2f6fc",
+      primaryBorderColor: "#9eb4cf",
+      primaryTextColor: "#1b2430",
+      secondaryColor: "#f6f8fa",
       tertiaryColor: "#ffffff",
-      textColor: "#1f2328",
-      nodeTextColor: "#1f2328",
-      lineColor: "#8c959f",
+      textColor: "#1b2430",
+      nodeTextColor: "#1b2430",
+      lineColor: "#6d7d90",
       clusterBkg: "#f6f8fa",
-      clusterBorder: "#d0d7de",
-      titleColor: "#57606a",
+      clusterBorder: "#d6dee7",
+      titleColor: "#526071",
       edgeLabelBackground: "#ffffff",
-      actorBkg: "#eef4fb",
-      actorBorder: "#8aa6c8",
-      actorTextColor: "#1f2328",
-      actorLineColor: "#c4ccd5",
-      signalColor: "#57606a",
-      signalTextColor: "#1f2328",
-      labelBoxBkgColor: "#eef4fb",
-      labelBoxBorderColor: "#8aa6c8",
-      labelTextColor: "#1f2328",
-      loopTextColor: "#57606a",
-      noteBkgColor: "#fff8c5",
-      noteBorderColor: "#d4a72c",
+      actorBkg: "#f2f6fc",
+      actorBorder: "#9eb4cf",
+      actorTextColor: "#1b2430",
+      actorLineColor: "#c4cfdd",
+      signalColor: "#526071",
+      signalTextColor: "#1b2430",
+      labelBoxBkgColor: "#f2f6fc",
+      labelBoxBorderColor: "#9eb4cf",
+      labelTextColor: "#1b2430",
+      loopTextColor: "#526071",
+      noteBkgColor: "#fff8e1",
+      noteBorderColor: "#c9972c",
       noteTextColor: "#3b2e00",
-      activationBkgColor: "#ddeaf8",
-      activationBorderColor: "#0969da",
+      activationBkgColor: "#e4eefc",
+      activationBorderColor: "#1456c8",
       xyChart: {
         backgroundColor: "#ffffff",
-        plotColorPalette: "#0969da, #7c3aed, #0284c7, #1a7f37",
+        plotColorPalette: "#1456c8, #007868, #6f42c1, #9a5b00",
       },
     },
   };
 
-  function applyTheme(theme) {
-    const resolved = theme === "light" ? "light" : "dark";
+  function applyTheme(theme, persist = true) {
+    const resolved = theme === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", resolved);
-    try {
-      localStorage.setItem(STORAGE_THEME, resolved);
-    } catch (_) {}
+    if (persist) {
+      try {
+        localStorage.setItem(STORAGE_THEME, resolved);
+      } catch (_) {}
+    }
     const hljsLink = $("#hljs-theme");
     if (hljsLink) {
       hljsLink.href =
         resolved === "light"
           ? "./vendor/hljs/styles/github.min.css"
           : "./vendor/hljs/styles/github-dark.min.css";
+    }
+    const themeBtn = $("#btn-theme-toggle");
+    if (themeBtn) {
+      themeBtn.innerHTML = resolved === "light" ? THEME_ICON_MOON : THEME_ICON_SUN;
+      themeBtn.title = resolved === "light" ? "切换至暗色主题" : "切换至亮色主题";
+      themeBtn.setAttribute("aria-label", resolved === "light" ? "切换至暗色主题" : "切换至亮色主题");
     }
     if (window.mermaid) {
       mermaid.initialize({
@@ -564,8 +576,9 @@
         const archApi = window.OMNI_ARCH_DIAGRAMS;
         if (archId && archApi && archApi.has?.(archId)) {
           const meta = archApi.meta?.(archId) || { title: archId };
+          const guideCls = meta.guided ? " chapter-guide" : "";
           mermaidSources.push({ id: mid, src: text, lazy: true });
-          return `<div class="mermaid-card has-arch" data-mid="${mid}">
+          return `<div class="mermaid-card has-arch${guideCls}" data-mid="${mid}">
             <div class="mermaid-toolbar">
               <span class="arch-head-wrap"><span class="arch-badge">原理蓝图</span><span class="arch-card-title">${escapeHtml(meta.title)}</span><span class="mermaid-hint"></span></span>
               <div class="code-actions">
@@ -649,14 +662,82 @@
     return { html: finalHtml, mermaidSources };
   }
 
+  // ---------- GFM Alert & Evidence Badge Helpers ----------
+  const GFM_ALERTS = {
+    note: {
+      label: "注记",
+      icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.5M8 5h.01"/></svg>',
+    },
+    tip: {
+      label: "提示",
+      icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 12h4M6.5 14h3M5.5 10c-.9-.8-1.5-2-1.5-3.2a4 4 0 1 1 8 0c0 1.2-.6 2.4-1.5 3.2-.3.3-.5.7-.5 1.1V12H6v-.9c0-.4-.2-.8-.5-1.1Z"/></svg>',
+    },
+    important: {
+      label: "关键不变量",
+      icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M8 5.2v3.6M8 11h.01"/></svg>',
+    },
+    warning: {
+      label: "警示",
+      icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.4 14 13H2L8 2.4Z"/><path d="M8 6.4v3.2M8 11.4h.01"/></svg>',
+    },
+    caution: {
+      label: "高危警告",
+      icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5.3,2 10.7,2 14,5.3 14,10.7 10.7,14 5.3,14 2,10.7 2,5.3"/><path d="M8 5.4v3.4M8 11.2h.01"/></svg>',
+    },
+  };
+
+  function transformGfmAlerts(container) {
+    container.querySelectorAll("blockquote").forEach((bq) => {
+      if (bq.closest(".arch-diagram-slot, .widget-card")) return;
+      const firstEl = bq.firstElementChild;
+      if (!firstEl || firstEl.tagName !== "P") return;
+      const firstNode = firstEl.firstChild;
+      if (!firstNode || firstNode.nodeType !== Node.TEXT_NODE) return;
+      const m = firstNode.nodeValue.match(/^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]+|$)/i);
+      if (!m) return;
+
+      const type = m[1].toLowerCase();
+      const spec = GFM_ALERTS[type] || GFM_ALERTS.note;
+      firstNode.nodeValue = firstNode.nodeValue.slice(m[0].length);
+      if (firstNode.nodeValue === "" && firstNode.nextSibling?.nodeName === "BR") {
+        firstNode.nextSibling.remove();
+      }
+      if (firstEl.textContent.trim() === "" && firstEl.children.length === 0) {
+        firstEl.remove();
+      }
+
+      const alertEl = document.createElement("div");
+      alertEl.className = `gfm-alert gfm-alert-${type}`;
+      alertEl.setAttribute("role", "note");
+      alertEl.innerHTML = `<div class="gfm-alert-title">${spec.icon}<span>${spec.label}</span></div>`;
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "gfm-alert-body";
+      while (bq.firstChild) bodyEl.appendChild(bq.firstChild);
+      alertEl.appendChild(bodyEl);
+      bq.replaceWith(alertEl);
+    });
+  }
+
+  function createEvTag(letter) {
+    const upper = letter.toUpperCase();
+    const sp = document.createElement("span");
+    sp.className = `ev-tag ev-badge ev-${upper.toLowerCase()} ev-${upper}`;
+    sp.textContent = `[${upper}]`;
+    sp.dataset.ev = upper;
+    return sp;
+  }
+
   // ---------- Post-process Rendered Chapter DOM ----------
   async function enhanceRenderedChapter(container, mermaidSources, chapter) {
+    // Transform GitHub-style Alerts (> [!NOTE/TIP/IMPORTANT/WARNING/CAUTION])
+    transformGfmAlerts(container);
+
     // Wrap tables for horizontal scroll
     container.querySelectorAll("table").forEach((tbl) => {
-      if (tbl.parentElement?.classList.contains("table-scroll")) return;
+      if (tbl.parentElement?.classList.contains("table-wrap") || tbl.parentElement?.classList.contains("table-scroll")) return;
       if (tbl.closest(".arch-diagram-slot, .widget-card")) return;
       const wrap = document.createElement("div");
-      wrap.className = "table-scroll";
+      wrap.className = "table-wrap table-scroll";
       tbl.parentNode.insertBefore(wrap, tbl);
       wrap.appendChild(tbl);
     });
@@ -669,7 +750,7 @@
       const id = `sec-${idx}`;
       h.id = id;
       const lvl = Number(h.tagName.slice(1));
-      const cleanText = h.textContent.trim();
+      const cleanText = h.textContent.replace(/\s*\[[ABCDU]\]/g, "").trim();
       if (lvl <= 3) {
         const a = document.createElement("div");
         a.className = `toc-link lvl-${lvl}`;
@@ -726,24 +807,24 @@
       }
     });
 
-    // Decorate [A]/[B]/[C]/[D]/[U] evidence badges
+    // Decorate single AND combined [A][B][D] inline <code> evidence badges
     container.querySelectorAll("code").forEach((codeEl) => {
       if (codeEl.closest("pre, .katex, .mermaid-card, .arch-diagram-slot, .widget-card")) return;
       const t = codeEl.textContent.trim();
-      const m = t.match(/^\[([ABCDU])\]$/);
-      if (m) {
-        const sp = document.createElement("span");
-        sp.className = `ev-badge ev-${m[1]}`;
-        sp.textContent = t;
-        sp.dataset.ev = m[1];
-        codeEl.replaceWith(sp);
+      if (/^(?:\[(?:A|B|C|D|U)\]\s*)+$/.test(t)) {
+        const frag = document.createDocumentFragment();
+        for (const m of t.matchAll(/\[(A|B|C|D|U)\]/g)) {
+          frag.appendChild(createEvTag(m[1]));
+        }
+        codeEl.replaceWith(frag);
       }
     });
 
+    // Decorate bare [A]–[U] text nodes (including table cells & headings) without touching links
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const p = node.parentElement;
-        if (!p || p.closest("pre, code, .katex, .mermaid-card, .arch-diagram-slot, .widget-card, .ev-badge")) {
+        if (!p || p.closest("pre, code, a, button, .katex, .mermaid-card, .arch-diagram-slot, .widget-card, .ev-tag, .ev-badge")) {
           return NodeFilter.FILTER_REJECT;
         }
         return /\[[ABCDU]\]/.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
@@ -758,11 +839,7 @@
       parts.forEach((part) => {
         const m = part.match(/^\[([ABCDU])\]$/);
         if (m) {
-          const sp = document.createElement("span");
-          sp.className = `ev-badge ev-${m[1]}`;
-          sp.textContent = part;
-          sp.dataset.ev = m[1];
-          frag.appendChild(sp);
+          frag.appendChild(createEvTag(m[1]));
         } else if (part) {
           frag.appendChild(document.createTextNode(part));
         }
@@ -770,10 +847,10 @@
       tn.parentNode.replaceChild(frag, tn);
     });
 
-    container.querySelectorAll("p, li").forEach((el) => {
+    container.querySelectorAll("p, li, tr, .gfm-alert").forEach((el) => {
       if (el.closest(".arch-diagram-slot, .widget-card")) return;
       const found = new Set();
-      el.querySelectorAll(".ev-badge").forEach((b) => found.add(b.dataset.ev));
+      el.querySelectorAll(".ev-tag, .ev-badge").forEach((b) => found.add(b.dataset.ev));
       el.dataset.evs = Array.from(found).join(",");
     });
     applyEvidenceFilter();
@@ -964,10 +1041,10 @@
     const body = $("#markdown-body");
     if (!body) return;
     body.classList.toggle("ev-dim-mode", dimUnmatchedEv);
-    body.querySelectorAll(".ev-badge").forEach((b) => {
+    body.querySelectorAll(".ev-tag, .ev-badge").forEach((b) => {
       b.style.opacity = activeEv.has(b.dataset.ev) ? "1" : "0.2";
     });
-    body.querySelectorAll("p, li").forEach((el) => {
+    body.querySelectorAll("p, li, tr, .gfm-alert").forEach((el) => {
       if (el.closest(".arch-diagram-slot, .widget-card")) return;
       const evs = el.dataset.evs ? el.dataset.evs.split(",").filter(Boolean) : [];
       if (evs.length === 0) {
@@ -1180,6 +1257,7 @@
     activeView = { type: "chapter", id: cid };
     document.title = `${ch.label} · ${BASE_TITLE}`;
     closeMobileSidebar();
+    document.body.classList.remove("lab-mode");
     $("#workspace")?.classList.remove("lab-mode", "layer-lab");
 
     if (pushHash) {
@@ -1191,7 +1269,10 @@
     }
     updateActiveNav();
     $("#lab-view").classList.add("hidden");
-    $("#chapter-view").classList.remove("hidden");
+    const cv = $("#chapter-view");
+    cv.classList.remove("hidden", "view-enter");
+    void cv.offsetWidth;
+    cv.classList.add("view-enter");
     $("#right-rail").style.visibility = "visible";
     renderSystemMinimap(ch);
 
@@ -1272,7 +1353,10 @@
     activeView = { type: "lab", id: labId };
     document.title = `${LAB_TITLES[labId] || labId} · ${BASE_TITLE}`;
     closeMobileSidebar();
-    $("#workspace")?.classList.add("lab-mode");
+    document.body.classList.add("lab-mode");
+    const ws = $("#workspace");
+    ws?.classList.add("lab-mode");
+    ws?.classList.toggle("layer-lab", labId === "topology");
 
     if (pushHash) {
       const nextHash = `lab:${labId}`;
@@ -1284,8 +1368,10 @@
     updateActiveNav();
     $("#chapter-view").classList.add("hidden");
     const lv = $("#lab-view");
-    lv.classList.remove("hidden");
+    lv.classList.remove("hidden", "view-enter");
     lv.innerHTML = "";
+    void lv.offsetWidth;
+    lv.classList.add("view-enter");
     $("#right-rail").style.visibility = "hidden";
     $("#main-pane").scrollTop = 0;
 
@@ -1546,10 +1632,10 @@
       const secs = buildFullSectionIndex();
       $("#search-stats").textContent = `全量小节检索：${chapters.length} 章 · ${secs.length} 个小节 · ${cfgItems.length} 项配置/连接器 · ${glossItems.length} 条术语`;
       res.innerHTML = `
-        <div class="search-hit" data-lab-go="topology"><div class="search-hit-title">❖ 打开 Lab 1「全模态 SPG 拓扑解剖器」</div><div class="search-hit-sub">对比 5 大代表模型在 vLLM-Omni 与 SGLang-Omni 下的 Stage 放置与通信层</div></div>
-        <div class="search-hit" data-lab-go="mixfusion"><div class="search-hit-title">▦ 打开 Lab 4「MixFusion 切块与序列并行实验室」</div><div class="search-hit-sub">实测混合分辨率 GCD 零填充切块、1328² 门控拒绝与 CUDA vs Ascend SP 重叠</div></div>
-        <div class="search-hit" data-lab-go="tracer"><div class="search-hit-title">▸ 打开 Lab 5「双框架单请求步进追踪器」</div><div class="search-hit-sub">S1–S14 并排追踪 vLLM-Omni 与 SGLang-Omni 请求控制面与数据面路径</div></div>
-        <div class="search-hit" data-lab-go="sandbox"><div class="search-hit-title">⇄ 打开 Lab 6「配置速查与反事实沙盘」</div><div class="search-hit-sub">浏览全部 ${cfgItems.length} 项真实配置/连接器与 10 组反事实定量推演实验</div></div>
+        <div class="search-hit" data-lab-go="topology"><div class="search-hit-title">Lab 1 · 全模态 SPG 拓扑解剖器</div><div class="search-hit-sub">对比 5 大代表模型在 vLLM-Omni 与 SGLang-Omni 下的 Stage 放置与通信层</div></div>
+        <div class="search-hit" data-lab-go="mixfusion"><div class="search-hit-title">Lab 4 · MixFusion 切块与序列并行实验室</div><div class="search-hit-sub">实测混合分辨率 GCD 零填充切块、1328² 门控拒绝与 CUDA vs Ascend SP 重叠</div></div>
+        <div class="search-hit" data-lab-go="tracer"><div class="search-hit-title">Lab 5 · 双框架单请求步进追踪器</div><div class="search-hit-sub">S1–S14 并排追踪 vLLM-Omni 与 SGLang-Omni 请求控制面与数据面路径</div></div>
+        <div class="search-hit" data-lab-go="sandbox"><div class="search-hit-title">Lab 6 · 配置速查与反事实沙盘</div><div class="search-hit-sub">浏览全部 ${cfgItems.length} 项真实配置/连接器与 10 组反事实定量推演实验</div></div>
       `;
       res.querySelectorAll("[data-lab-go]").forEach((el) =>
         el.addEventListener("click", () => {
@@ -1689,13 +1775,14 @@
 
   // ---------- Init ----------
   function init() {
-    applyTheme(localStorage.getItem(STORAGE_THEME) || "dark");
+    const savedTheme = localStorage.getItem(STORAGE_THEME);
+    applyTheme(savedTheme === "dark" ? "dark" : "light", false);
     renderSidebar();
     wireLightbox();
 
     $("#btn-theme-toggle").addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      applyTheme(next);
+      applyTheme(next, true);
       if (activeView.type === "chapter" && activeView.id) {
         const savedScroll = $("#main-pane")?.scrollTop ?? 0;
         navigateToChapter(activeView.id, false, null, savedScroll);

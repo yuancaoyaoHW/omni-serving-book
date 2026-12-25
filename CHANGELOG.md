@@ -3,6 +3,24 @@
 > 《全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni》在线交互式电子书版本迭代记录。
 > 全书所有数据、源码符号、配置键与实验指标均锚定 2026 年 14 份一手 S/A 级论文、官方文档与工程博客，无外部 CDN 依赖。
 
+## v2.0 — 亮色纸感美学重构、分步故事板蓝图与三视角全量审计闭环（2026-12-25）
+
+### 亮色纸感视觉体系与阅读门户升级（`docs/index.html`, `app.css`, `layer-lab.css`, `app.js`）
+- **默认亮色纸感主题（Light-First）**：对标 DeepSeek Ch 02 与 `layer-lab` 的克制纸感美学，默认启用 `data-theme="light"` 与 `github.min.css` 代码高亮（本地存储键升级为 `omni26_theme_v2`），亮色 `--text-dim` 调整至 `#5d6b7a` 满足全表面 WCAG AA 对比度（`>4.5:1`）。
+- **去重度装饰与极简图标**：移除品牌徽章紫色渐变、阅读进度条彩虹渐变与组件卡片 `3px` 粗左边框，统一为 `1px` 细边框、`12px` 圆角与柔和阴影；左侧 6 大实验室入口与顶栏按钮全部替换为 `16×16` 线性 SVG 图标并补全 `aria-label`；所有过渡动效仅使用 GPU 合成属性（`transform`/`opacity` `150–180ms`）并响应 `prefers-reduced-motion`。
+- **关键渲染缺陷修复**：
+  - 修复组合证据标签（`` `[A][B]` ``、`` `[A][B][D]` `` 等 `552` 处共 `1,139` 个标签）未渲染为 `.ev-tag` 徽章且遗漏 `dataset.evs` 导致证据过滤失准的问题；同步清理右栏目录中的原始证据括号文本。
+  - 新增 GitHub 风格警示框（`> [!NOTE/TIP/IMPORTANT/WARNING/CAUTION]`）解析器，将全书 13 处警示块渲染为带线性 SVG 图标的 `.gfm-alert` 卡片，零原始标签泄漏。
+  - 彻底根治移动端 `390×844` 顶栏横向溢出（`+117 px` 截断主题切换与 GitHub 按钮）、桌面端 Ch 09 内联路由列表（`+504 px`）及移动端 `11/15` 章节与 Lab 4 的横向溢出问题；同步调整回到顶部悬浮按钮避让右栏目录并美化附录 `<details>` 折叠卡片。
+
+### 10 张分步故事板蓝图、8 个极简微模型与 6 大工程实验室重构
+- **架构蓝图 (`docs/arch_diagrams.js`)**：全部 10 张蓝图重构为 DeepSeek Ch 02 `guideFigure` 分步故事板，提供 2–3 个交互场景标签、桌面/移动端自适应堆叠、无边框柔和总结句 `.arch-takeaway` 与全屏灯箱导出。
+- **正文微模型与实验室 (`docs/widgets.js`, `docs/labs.js`)**：采用 `.ch02-bar` 比例条、`.w-layer-strip` 顶色条网格与 `.omni-lab-shell` 蓝图工作台重构全部 8 个微模型与 6 大实验室，并修复 `async-chunk-gantt` 文本裁切、`step-cb-timeline` FIFO 规则、Lab 2 `Qwen3-Omni` Offload/MPS 响应、Lab 3 阶梯组合估算、Lab 4 `U=1` 纯 Ring 载荷显示与移动端控件溢出。
+
+### 全书数据、因果链与元数据一致性闭环（`scripts/build_site.py`, `textbook/*.md`, `README.md`）
+- **统一全书 `C1–C8` 因果链真相源**：以第 00B 章为唯一标准同步对齐 `build_site.py`（`CAUSAL_CHAINS`、`CHAPTER_SYSTEM_META`、`TRACE_STEPS`、`WHATIF_SCENARIOS`）与 Lab 6 沙盘标签。
+- **技术事实与编辑审计修复**：修正输入编码器 `AuT`（`16 kHz / 1280:1 / 80,000 samples`）与输出 `EnCodec`（`24 kHz / 1920:1`）口径、MixFusion 3 图 `10 chunks` 与 4 图 `11 chunks` 表述、`c=1 TTFP 3456→121 ms` 降幅 `-96.5%`、`VLLM_OMNI_ASYNC_OUTPUT_TIMEOUT` 默认值 `600.0 s`，以及 `README.md` 第四篇/第 12 章/附录目录预告。
+
 ## v1.0 — 全模态双框架全景首版发布（2026-12-25）
 
 ### 教材正文（5 篇 15 章）

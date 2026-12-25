@@ -1,57 +1,47 @@
 # 第 02 章：vLLM-Omni 演进与 Stage Graph 范式
 
-> **所属教材**：《全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni》
-> **核心主题**：从 Step-Centric LLM 范式错配到 Stage Graph 解耦抽象、2026 年三代演进（`2602.02204v1` → `2610.09307v1` → 2026-12 最新架构）、5 层配置解析流水线、MRv2 透明缺陷审计与转正、事件驱动 `Orchestrator` 控制面
-> **版本与资料基线**：
-> - `[Priority S]` 2026-02 原始架构论文：*vLLM-Omni: Fully Disaggregated Serving for Any-to-Any Multimodal Models*（arXiv:`2602.02204v1`，2026-02-02，基于 `vLLM 0.12.0`）
-> - `[Priority S]` 2026-10 官方技术报告：*vLLM-Omni Technical Report: A Unified Serving Runtime for Omni-Modality Generation*（arXiv:`2610.09307v1`，2026-10-07，34 页，独立测量基准 commit `ee8fdab1d`）
-> - `[Priority S]` 2026-12 最新官方架构与模块设计文档：`design/architecture_overview/`（2026-12-21）及 `module/{entrypoints,engine_orchestration,stage_runtime,ar_runtime}/`（2026-11 至 2026-12）
->
-> **证据分级约定**：
-> - `[A]`：官方源码与配置文件直接证实（`vllm-omni` `main` 分支模块、类、配置键与不变量契约）
-> - `[B]`：官方学术论文、技术报告、官方设计文档与技术博客直接证实
-> - `[C]`：公开 Nightly CI 基准数据或第三方对照测试口径
-> - `[D]`：基于 `[A]/[B]/[C]` 的严格数学推导或工程推论
-> - `[U]`：公开材料未披露、仍在演进中或引用资源不可达
+## 1. 为什么传统 LLM 引擎跑不动全模态语音回复？
 
----
+**同一条用户请求，在全模态模型里要先后穿过性格截然不同的三段计算；把它们硬塞进传统 LLM 引擎的单步解码循环里，批处理和显存优化会瞬间失效。** `[B]`
 
-> **系统定位锚（Macro ↔ Micro）**
-> - **全栈坐标与上下游**：`L2 · vLLM-Omni 核心运行时与配置编排` · 上游 [01 全模态模型解剖与计算特征](./01_全模态模型解剖与计算特征.md) → **本章** → 下游 [03 副本池、跨 Stage 传输与 Session 控制](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) · [04 Qwen3-Omni 六层优化复盘](./04_Qwen3-Omni多阶段推理六层优化复盘.md) · [05 Diffusion Runtime 与 Continuous Batching](./05_Diffusion_Runtime与Continuous_Batching.md) · [12 双框架十维架构对决与口径审计](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)
-> - **核心架构脉络**：解释为何“单模型单 `forward()` 循环”在全模态场景下必然崩塌，以及 vLLM-Omni 如何在 10 个月内完成从 `stage_args` 原型到 **5 层 `resolve_omni_config()` + 事件驱动 `Orchestrator` + MRv2 转正 + 4 类异构引擎** 的三级跃迁。
-> - **反事实雪崩（缺省/写坏后果）**：若继续把 Thinker/Talker/Vocoder 或 AR/DiT 绑在单体脚本内，Continuous Batching 与 Chunked Prefill 全部失效，Qwen3-Omni RTF 与 JCT 退化超过 **90%** `[B]`；若在未补丁的情况下强行全量启用 `ee8fdab1d` 阶段实验性 MRv2，MiniCPM-o 4.5 会因 **13%** 停机异常导致 Whisper WER 从 `1.6%` 暴涨至 `12.9%` `[B]`。
+**盯住一条真实请求走一遍。** 假设用户发来一段视频并提问：「请看这段上海街景并语音回复」。在 Qwen3-Omni 的官方视频基准里，这条请求平均输入 **`841.6`（约 `842`）个 token**：先由 `30B` 大脑（Thinker）生成 **`150.9`（约 `151`）个文本 token**，再由 `3B` 声学主干（Talker）展开成 **`545.4`（约 `545`）个音频码本 token**，最后交给 `200M` 声码器（Code2Wav）并行合成为波形 `[B]`。
 
----
+**三段路为什么不能共用同一台引擎？** 文本只需 151 步重算力计算；音频码本却要跑 **`3.6×`** 长的极短高频循环，独自吃掉全链路 **`>70%–80%`** 的延迟；声码器根本没有自回归循环，按块并行压制即可。一旦在传统引擎外部手写 `generate()` 胶水把三段硬串在一起，Continuous Batching 与 Chunked Prefill 会全军覆没——拆成独立 Stage Graph 后，Qwen3-Omni 实测 JCT 直降 **`91.4%`**、RTF 直降 **`90.7%`** `[B]`。
 
-## 1. 本章技术目标
+**注意：逻辑 Stage 不等于操作系统进程。** 一个 Stage 只是拥有独立执行策略与性能目标的逻辑单元，部署时既可以拆卡隔离（如 30B Thinker 与 3B Talker 分卡），也可以同进程/同卡融合（如 Cosmos3 MoT 双塔共置单 Diffusion Stage）`[B]`。
 
-在 [第 01 章](./01_全模态模型解剖与计算特征.md) 中，我们从模型本体看到了全模态推理的根本矛盾：同一个用户请求，要先后穿越视觉/音频编码器、百亿级文本自回归骨干（AR）、高频声学码本解码器（Talker / Fast AR）以及非自回归卷积声码器或迭代去噪扩散模型（Vocoder / DiT）。它们的计算强度、显存结构、批处理假设与服务目标（TTFT / TTFP / RTF / E2EL）截然不同。
+先通过下方交互式分镜蓝图，一屏看清 vLLM-Omni 2026 年末定型的 **5 层配置解析链、事件驱动 Orchestrator 与四类引擎演进**：
 
-本章以时间演进为纵轴、以运行时分层为横轴，完整解剖 **vLLM-Omni 的控制面与执行范式**。读完本章，你将能够：
+```arch:vllm-runtime-5layer
+```
 
-1. 从第一性原理讲清传统 LLM 引擎的 **Step-Centric 范式**为何在 Any-to-Any 多模态模型上失效，以及 2026-02 论文提出的 **Stage Graph**（`PreProcess / Forward / Transfer Fn`）如何破局。
-2. 串联 vLLM-Omni 2026 年三大里程碑（`2602.02204v1` → `2610.09307v1` → `2026-12` 最新主干）在配置体系、引擎角色、调度循环与 MRv2 成熟度上的系统演进。
-3. 完整走通最新 **5 层单向配置解析流水线**（`PipelineConfig + DeployConfig → resolve_omni_config() → OmniConfigResolution → StageRuntime → VllmConfig/OmniDiffusionConfig`），并用具体命令完成一次手工追踪。
-4. 客观审视 `2610.09307v1`（commit `ee8fdab1d`）透明披露的 **MRv2 三大真实工程缺陷**（启动属性崩溃、text-only 退出失败、13% 停机异常致 WER 飙升），理解为何 2026-10 选择 per-stage V1/MRv2 混排，以及 2026-12 为何得以让 MRv2 全面转正并移除 V1 Runner。
-5. 掌握事件驱动 `Orchestrator`（PR `#8675`）、`OrchestratorRequestState`、**Modality-Set Completion**、纯文本 Shortcut、One-Shot 流式输入、多 API 进程 **`processor-only cache`** 与故障隔离不变量。
+<details class="ch02-note">
+<summary>本章版本基线、系统坐标与 60 秒架构不变量速查卡</summary>
 
----
+- **所属教材**：《全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni》
+- **版本与资料基线**：
+  - `[Priority S]` 2026-02 原始论文：`arXiv:2602.02204v1`（基于 `vLLM 0.12.0`）
+  - `[Priority S]` 2026-10 技术报告：`arXiv:2610.09307v1`（34 页，独立测量基准 commit `ee8fdab1d`）
+  - `[Priority S]` 2026-12 最新架构文档：`design/architecture_overview/`（2026-12-21）及 `module/{entrypoints,engine_orchestration,stage_runtime,ar_runtime}/`
+- **证据分级约定**：`[A]` 官方源码/配置 · `[B]` 官方论文/报告/设计文档 · `[C]` Nightly CI 或第三方基准 · `[D]` 数学推导/工程推论 · `[U]` 未公开/演进中。
+- **全栈坐标**：`L2 · vLLM-Omni 核心运行时与配置编排` · 上游 [01 全模态模型解剖](./01_全模态模型解剖与计算特征.md) → **本章** → 下游 [03 副本池与跨 Stage 传输](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) · [04 Qwen3-Omni 六层优化](./04_Qwen3-Omni多阶段推理六层优化复盘.md) · [05 Diffusion Runtime 与 CB](./05_Diffusion_Runtime与Continuous_Batching.md) · [12 十维架构对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)。
+- **反事实雪崩**：把三阶段绑在单体脚本内，Qwen3-Omni RTF 与 JCT 退化超过 **90%** `[B]`；在未补丁的情况下强行全量启用 `ee8fdab1d` 阶段实验性 MRv2，MiniCPM-o 4.5 会因 **13%** 停机异常导致 Whisper WER 从 `1.6%` 暴涨至 `12.9%` `[B]`。
 
-## 1.5 Infra 工程师 60 秒速查卡（Architecture Cheat Sheet）
+**六条架构不变量清单（Module Invariants）**
 
-> [!NOTE]
-> 本速查卡浓缩 vLLM-Omni 核心运行时的高频架构不变量、三代版本差异与指标词表，全部符号、PR 号与数值均核验自 `[A]` 源码及 `[B]` 论文/官方文档。
-
-### 架构不变量清单（Module Invariants）
-
-1. **Stage 本质定义**：Stage 是拥有独立模型组件、执行策略（batching / attention / parallelism / quantization）、资源所有权与性能目标的**逻辑执行单元**，**不强制等同于一个独立 OS 进程** `[B]`（如 Cosmos3 MoT 双塔共置单 Diffusion Stage，MiniMax-H3 可选单 Stage 共置或双 Stage 分离）。
+1. **Stage 本质定义**：Stage 是拥有独立模型组件、执行策略（batching / attention / parallelism / quantization）、资源所有权与性能目标的**逻辑执行单元**，**不强制等同于一个独立 OS 进程** `[B]`（如 Cosmos3 MoT [Mixture-of-Transformers] 双塔共置单 Diffusion Stage，MiniMax-H3 可选单 Stage 共置或双 Stage 分离）。
 2. **Entrypoint 边界（`ENTRY-INV-001/002`）**：Entrypoint 只做参数单次归一化、Stage-0 预处理、输出渲染与连接取消，**绝不实现跨 Stage 路由或生命周期策略**；`vllm_omni/protocol/**` 严禁反向依赖 `engine/entrypoints/model_executor/worker/clients` `[A][B]`。
 3. **Orchestrator 垄断路由（`ORCH-INV-001/002/100`）**：**仅 Orchestrator 拥有跨 Stage 路由权**，Stage Clients 与 Workers 严禁私自转发下游；请求一旦进入终态必须满足**终态单调性（Terminal Monotonicity）**，严禁再转发新工作 `[A][B]`。
 4. **控制/数据面零混叠**：Orchestrator 绝不介入 Stage 内部 token 级调度、Paged KV 分配或 Diffusion 去噪步循环，也**绝不充当 bulk tensor bus**（大张量一律下沉至 `OmniConnector`）`[B]`。
 5. **配置所有权边界**：历史 `stage_args` 已彻底移除；`PipelineConfig` 是逻辑拓扑唯一真相源，`DeployConfig` 仅管放置/副本/连接器不得改图，per-stage 覆盖优先于全局值，`VllmConfig`/`OmniDiffusionConfig` 仅在目标物理进程内本地物化（transport-safe）`[A][B]`。
 6. **AR 运行时边界（`AR-INV-001/002/003`）**：保留上游 vLLM 调度与 KV 语义；多模态数据须经显式适配器（如 `SchedulingMetadataAdapter`）转换；Worker 与 Model Runner 严禁执行跨 Stage 路由 `[A][B]`。
 
-### vLLM-Omni 2026 三代演进一页速查
+</details>
+
+<details class="ch02-note">
+<summary>速查表 · vLLM-Omni 2026 三代演进（02 → 10 → 12）与核心 Serving 指标词表</summary>
+
+**vLLM-Omni 2026 三代演进一页速查**
 
 | 维度 | 第一代 · `2026-02` 原始论文 (`2602.02204v1`) `[B]` | 第二代 · `2026-10` 技术报告 (`2610.09307v1`, `ee8fdab1d`) `[B]` | 第三代 · `2026-12` 最新主干 (`architecture_overview`) `[A][B]` |
 | :--- | :--- | :--- | :--- |
@@ -61,9 +51,7 @@
 | **水平扩展与缓存** | 单 Stage 单引擎，Ray 跨机 | 一等 `StagePool` + `Omni DP Coordinator` + 跨范式 `AR→DiT` Paged KV | 多 API 进程 + 多 Stage-0 副本自动切换 **`processor-only cache`** 防缓存失配 |
 | **模型与生态规模** | Qwen2.5/3-Omni, BAGEL, MiMo-Audio, 少量 DiT | **6 大工作负载族 79 条模型线**、5 大硬件平台、Session 控制、VeRL-Omni RL | 叠加 MixFusion 混合分辨率 GCD 批处理、零 SM Copy-Engine SP 等深度算子栈 |
 
-### 面向输出模态的核心 Serving 指标词表 `[B]`
-
-> vLLM-Omni 强调：**优化目标由输出模态决定，而非模型名称**。
+**面向输出模态的核心 Serving 指标词表 `[B]`**（优化目标由输出模态决定，而非模型名称）：
 
 | 指标 | 英文全称与含义 | 适用模态 / 阶段 | 典型健康门槛 |
 | :--- | :--- | :--- | :--- |
@@ -74,11 +62,13 @@
 | **RTF** | Real-Time Factor（墙钟合成耗时 ÷ 生成音频时长） | TTS / Omni 音频合成 | **`< 1.0` 快于实时播放** |
 | **Throughput** | `req/s`、`tok/s` 或 **`audio s/s`**（每秒合成音频总时长） | 系统级吞吐衡量 | 高并发下持续接近线性扩张 |
 
+</details>
+
 ---
 
-## 2. 第一性原理：为什么 Step-Centric LLM 引擎会在全模态上崩塌？
+## 2. 第一代破局（2026-02）：Stage Graph 三函数如何拆开单体胶水？
 
-### 2.1 直观类比：为什么“手写串行胶水”是一场灾难？
+### 2.1 中央厨房类比：为什么三种工序必须拆开调度？
 
 想象一座中央厨房，一份“全模态套餐”需要三道完全不同工艺的工序：第一道是**主厨切配爆炒（Thinker，30B MoE 文本推理）**，一次只需翻炒 150 下；第二道是**拉面师傅高频拉丝（Talker，3B MoE + 5 层 MTP 声学解码）**，同一份订单要高频重复 545 个极短动作；第三道是**蒸箱批量定型（Code2Wav，200M 并行 ConvNet 声码器）**，根本不需要逐拍循环，直接按盘批量压制即可。
 
@@ -215,7 +205,7 @@ flowchart LR
 > [!WARNING]
 > **commit `ee8fdab1d` 上 MRv2 三大缺陷审计清单（为什么 2026-10 坚持渐进式 opt-in 与 WER 门禁）**
 >
-> 1. **缺陷一 · 共享状态跨模型属性假设致启动崩溃（Table 3/4 Caveat）**：在 `ee8fdab1d` 上，Qwen3-Omni MRv2 profile（PR `#8223`）**默认直接启动失败**——共享的 MRv2 model-state 代码无条件读取了一个仅在 fused Qwen3-TTS talker 中才定义的 streaming-decoder 属性。报告明确披露 Table 3 与 Table 4 的全部 MRv2 数据都是在附加了**一行属性保护补丁（one-line guard）**后才测得的 `[B]`。
+> 1. **缺陷一 · 共享状态跨模型属性假设致启动崩溃（Table 3/4 Caveat）**：在 `ee8fdab1d` 上，Qwen3-Omni MRv2 profile（PR `#8223`）**默认直接启动失败**——共享的 MRv2 model-state 代码无条件读取了一个仅在 fused Qwen3-TTS talker 中才定义的 streaming-decoder 属性。报告明确披露 Table 3 与 Table 4 的全部 MRv2 数据都是在附加了**一行属性保护补丁**（one-line guard）后才测得的 `[B]`。
 > 2. **缺陷二 · Text-Only 路由吞吐倒退与高并发进程退出（Table 5 Caveat）**：在 1× H200 Fixed-Len-2500/900 纯文本路由测试中，MRv2 在 $C=32$ 下反而慢于 V1（TTFT 约 `1.0 s` vs V1 `860.1 ms`，E2EL 约 `16.5 s` vs V1 `13.73 s`）；更严重的是，在两次独立实验的第三次 $C=32$ 重复测试中，Thinker 意外退出导致 **32/128 请求直接失败**，报告因此拒绝将 MRv2 纳入 Table 5 正式结果 `[B]`。
 > 3. **缺陷三 · 13% 停机失败引发 Whisper WER 暴涨 8 倍（§5.6 Table 14 Caveat）**：在 MiniCPM-o 4.5（1× H200）测试中，opt-in turn-mode MRv2 profile（PR `#8222`）表面速度惊人（$C=8$ 下 TTFP 仅 `658 ms`、吞吐高达 `5.49 req/s`，远超 V1 默认的 `1533.4 ms` / `2.100 req/s`），但语音质量核验暴露致命问题——**MRv2 无法可靠触发停止符（does not stop reliably）**，在 **13%** 的输出中会在目标语句结束后继续胡言乱语追加无关语音，导致 128 条输出的 Whisper **WER 从 V1 默认的 `1.6%` 飙升至 `12.9%`**（即便换用原生 chat template 仍高达 `11.0%`）！论文果断拒绝将其列为有效加速结果。此外，MOSS-TTS-Local 的基础 MRv2 吞吐（`144 audio s/s`）亦一度低于 V1 默认（`181.1`），直到引入专属 low-latency profile（PR `#8213`）才提升至 `239.2 audio s/s`（WER `3.9% → 3.6%`）`[B]`。
 
@@ -223,7 +213,7 @@ flowchart LR
 
 ### 3.4 多硬件平台插件（`OmniPlatform`）、附加式效率栈与上游解耦生态
 
-为了在 79 条模型线与多芯片集群上保持控制面纯净，`2610.09307v1`（§3.1–§3.3）确立了**设备无关可移植不变量（Portability Invariant）**与**附加式效率栈（Additive Efficiency Stack）** `[B]`：
+为了在 79 条模型线与多芯片集群上保持控制面纯净，`2610.09307v1`（§3.1–§3.3）确立了**设备无关可移植不变量**（Portability Invariant）与**附加式效率栈**（Additive Efficiency Stack）`[B]`：
 
 - **`OmniPlatform` 插件光谱**：启动时通过内置探测器（NVML / AMDSMI / `torch.npu` / XPU）或树外 entry-point 解析唯一 `OmniPlatform`，必需钩子仅声明 AR/Gen Worker 类与默认 Stage 配置包根目录，控制面与 Connector 契约完全设备无关（支持异构硬件混布不同 Stage）：
   - **轻量特化**：**CUDA**（默认，含算力感知的 FlashAttention / cuDNN 路由与最全量化支持）、**ROCm**（复用 GPU Worker + Triton attention 默认与补丁）、**MUSA**（复用 GPU Worker + `vllm-musa` 插件）；
@@ -237,10 +227,7 @@ flowchart LR
 
 ## 4. 演进终篇（2026-12 最新架构）：5 层配置解析、MRv2 转正与事件驱动 Orchestrator
 
-到了 2026 年 12 月的官方最新架构基线（`design/architecture_overview/` 及五大核心模块设计文档），vLLM-Omni 针对 2026-10 暴露的配置碎片、轮询延迟与双套 Runner 维护负担，完成了三项决定性的架构收敛 `[A][B]`。
-
-```arch:vllm-runtime-5layer
-```
+到了 2026 年 12 月的官方最新架构基线（`design/architecture_overview/` 及五大核心模块设计文档），vLLM-Omni 针对 2026-10 暴露的配置碎片、轮询延迟与双套 Runner 维护负担，完成了三项决定性的架构收敛（可回顾开篇的交互式分镜蓝图）`[A][B]`。
 
 ### 4.1 彻底移除 `stage_args`：5 层单向配置解析流水线
 
@@ -257,38 +244,32 @@ flowchart LR
     L1 --> L2 --> L3 --> L4 --> L5
 ```
 
-- **强类型配置继承树（`vllm_omni/config`）**：统一基类 `BaseVllmOmniStageConfig` 派生出三类不可混用的类型化配置：
-  - `VllmOmniARStageConfig`（对应 `StageExecutionType.LLM_AR`）
-  - `VllmOmniGenerationStageConfig`（对应 `StageExecutionType.LLM_GENERATION`）
-  - `VllmOmniDiffusionStageConfig`（对应 Diffusion 阶段）
-- **六条配置所有权铁律** `[A][B]`：
-  1. `PipelineConfig` 是逻辑 Stage 拓扑、执行类型、模型能力及依赖边的**唯一真相源**；
-  2. `DeployConfig` 仅描述设备放置（`devices`）、副本数（`num_replicas`）、Connector 与部署默认参数，**严禁重定义模型图**；
-  3. CLI 与 Python 覆盖参数在 Layer 2 解析边界统一合并，且 **per-stage 覆盖严格优先于全局值**；
-  4. `OmniConfigResolution` 是 `AsyncOmniEngine` 与 headless 启动的唯一交接信封，保证 `pipeline_config` 与类型化 `stage_configs` 拓扑完全一致（含动态注入阶段）；
-  5. `StageRuntime` 拥有启动规划与副本生命周期，生成的 `ReplicaInitPlan` 是**运行时私有对象**而非用户配置；
-  6. `VllmConfig` 与增强后的 `OmniDiffusionConfig` **仅在拥有该引擎的物理进程内本地物化**，确保控制面配置在跨进程传递时 100% transport-safe。
+**六条配置所有权铁律（先记这六条，再看源码细节）** `[A][B]`：
+1. `PipelineConfig` 是逻辑 Stage 拓扑、执行类型、模型能力及依赖边的**唯一真相源**；
+2. `DeployConfig` 仅描述设备放置（`devices`）、副本数（`num_replicas`）、Connector 与部署默认参数，**严禁重定义模型图**；
+3. CLI 与 Python 覆盖参数在 Layer 2 解析边界统一合并，且 **per-stage 覆盖严格优先于全局值**；
+4. `OmniConfigResolution` 是 `AsyncOmniEngine` 与 headless 启动的唯一交接信封，保证 `pipeline_config` 与类型化 `stage_configs` 拓扑完全一致（含动态注入阶段）；
+5. `StageRuntime` 拥有启动规划与副本生命周期，生成的 `ReplicaInitPlan` 是**运行时私有对象**而非用户配置；
+6. `VllmConfig` 与增强后的 `OmniDiffusionConfig` **仅在拥有该引擎的物理进程内本地物化**，确保控制面配置在跨进程传递时 100% transport-safe。
 
-#### Worked Trace：一条 `vllm serve` 命令穿越 5 层配置解析的精确状态演化
+<details class="ch02-note">
+<summary>核对 5 层配置解析源码类树与完整 <code>vllm serve</code> 手工追踪（Worked Trace）</summary>
 
-让我们以生产高频命令启动 3 卡多副本 Qwen3-Omni 为例，逐层追踪配置对象如何从 CLI 字符串演变为 5 个物理引擎实例 `[A][B][D]`：
+**强类型配置继承树（`vllm_omni/config`）**：统一基类 `BaseVllmOmniStageConfig` 派生出三类不可混用的类型化配置：`VllmOmniARStageConfig`（`StageExecutionType.LLM_AR`）、`VllmOmniGenerationStageConfig`（`StageExecutionType.LLM_GENERATION`）与 `VllmOmniDiffusionStageConfig`（Diffusion 阶段）`[A]`。
+
+**Worked Trace：一条 `vllm serve` 命令穿越 5 层配置解析的精确状态演化**
 
 > **输入命令与覆写**：
 > `vllm serve Qwen/Qwen3-Omni-30B-A3B-Instruct --omni --port 8091`
 > 附加部署覆写（`stage_overrides`）：Stage 1（Talker）与 Stage 2（Code2Wav）设 `num_replicas: 2, devices: "1,2"`，默认 CUDA 平台。
 
-1. **Layer 1（Authoring Inputs）**：
-   - 模型注册路径依据检查点配置（`enable_audio_output=True`）通过 `resolve_qwen3_omni_pipeline()` 选中 `QWEN3_OMNI_PIPELINE`（含 3 个逻辑 Stage：`0: Thinker [LLM_AR]`、`1: Talker [LLM_AR, recompute_preemption="fail"]`、`2: Code2Wav [LLM_GENERATION]`，及两条 `async_chunk` 逻辑边与 `/v1/chat/completions` `EndpointRestriction`）；若检查点 `enable_audio_output=False`（如 Captioner），此处直接解析为单阶段 `QWEN3_OMNI_THINKER_ONLY_PIPELINE` `[A]`。
-   - `DeployConfig` 加载 `vllm_omni/deploy/qwen3_omni_moe.yaml`，并由平台探测器（NVML）自动合并 `platforms.cuda` 增量（`cuda_mps: true`、Stage 0 显存 `0.92` + `enable_prefix_caching: true`、`custom_ops: ["+rotary_embedding"]`、Stage 2 显存 `0.06`）`[A]`。
-2. **Layer 2（`resolve_omni_config()`）**：
-   - 调用 `StageConfigFactory.create_from_model()` 与 `VllmOmniConfig.from_pipeline_config()`，把 CLI/JSON `stage_overrides` 合并进来——per-stage 覆盖生效：Stage 1 与 Stage 2 的 `num_replicas` 由 `1` 覆写为 `2`、`devices` 覆写为 `"1,2"`，而 Stage 0 维持默认 `1` 副本占用 GPU `0`。
-   - 输出强类型列表：`[VllmOmniARStageConfig(stage=0), VllmOmniARStageConfig(stage=1), VllmOmniGenerationStageConfig(stage=2)]`。注意此时**尚未实例化任何 `VllmConfig`、未申请任何 CUDA 上下文**。
-3. **Layer 3（`OmniConfigResolution` 交接信封）**：
-   - 校验逻辑边与 `stage_configs` 索引一一闭合，将只读的 `OmniConfigResolution` 递交给组合根 `AsyncOmniEngine`（此时对象完全可安全跨进程序列化）。
-4. **Layer 4（`StageRuntime` → `ReplicaInitPlan`）**：
-   - `StageRuntime.launch_stage_engines()` 将 3 个逻辑 Stage 展开为 **5 份物理 `ReplicaInitPlan`**（`Stage0-Rep0@GPU0`、`Stage1-Rep0@GPU1`、`Stage1-Rep1@GPU2`、`Stage2-Rep0@GPU1`、`Stage2-Rep1@GPU2`），申请设备锁、叠加进程级环境变量（如 `CUDA_VISIBLE_DEVICES` 与 MPS 开关），并挂好启动失败时的幂等回滚钩子（`STAGE-INV-200`）。
-5. **Layer 5（物理进程本地物化）**：
-   - 5 个独立的 `StageEngineCoreProc` 子进程各自拉起后，才在**本进程内**把对应强类型 StageConfig 物化为 `VllmConfig`，分别加载各自子权重并构建独立的 `OmniARScheduler`/`OmniGenerationScheduler` 与 `StagePool` 客户端句柄。整个过程控制面零 CUDA 污染、零配置错位 `[A][B]`。
+1. **Layer 1（Authoring Inputs）**：模型注册路径依据检查点配置（`enable_audio_output=True`）通过 `resolve_qwen3_omni_pipeline()` 选中 `QWEN3_OMNI_PIPELINE`（含 3 个逻辑 Stage：`0: Thinker [LLM_AR]`、`1: Talker [LLM_AR, recompute_preemption="fail"]`、`2: Code2Wav [LLM_GENERATION]`，及两条 `async_chunk` 逻辑边与 `/v1/chat/completions` `EndpointRestriction`）；若检查点 `enable_audio_output=False`（如 Captioner），此处直接解析为单阶段 `QWEN3_OMNI_THINKER_ONLY_PIPELINE` `[A]`。`DeployConfig` 加载 `vllm_omni/deploy/qwen3_omni_moe.yaml`，并由平台探测器（NVML）自动合并 `platforms.cuda` 增量（`cuda_mps: true`、Stage 0 显存 `0.92` + `enable_prefix_caching: true`、`custom_ops: ["+rotary_embedding"]`、Stage 2 显存 `0.06`）`[A]`。
+2. **Layer 2（`resolve_omni_config()`）**：调用 `StageConfigFactory.create_from_model()` 与 `VllmOmniConfig.from_pipeline_config()`，把 CLI/JSON `stage_overrides` 合并进来——per-stage 覆盖生效：Stage 1 与 Stage 2 的 `num_replicas` 由 `1` 覆写为 `2`、`devices` 覆写为 `"1,2"`，而 Stage 0 维持默认 `1` 副本占用 GPU `0`。输出强类型列表：`[VllmOmniARStageConfig(stage=0), VllmOmniARStageConfig(stage=1), VllmOmniGenerationStageConfig(stage=2)]`。注意此时**尚未实例化任何 `VllmConfig`、未申请任何 CUDA 上下文**。
+3. **Layer 3（`OmniConfigResolution` 交接信封）**：校验逻辑边与 `stage_configs` 索引一一闭合，将只读的 `OmniConfigResolution` 递交给组合根 `AsyncOmniEngine`（对象完全可安全跨进程序列化）。
+4. **Layer 4（`StageRuntime` → `ReplicaInitPlan`）**：`StageRuntime.launch_stage_engines()` 将 3 个逻辑 Stage 展开为 **5 份物理 `ReplicaInitPlan`**（`Stage0-Rep0@GPU0`、`Stage1-Rep0@GPU1`、`Stage1-Rep1@GPU2`、`Stage2-Rep0@GPU1`、`Stage2-Rep1@GPU2`），申请设备锁、叠加进程级环境变量（如 `CUDA_VISIBLE_DEVICES` 与 MPS 开关），并挂好启动失败时的幂等回滚钩子（`STAGE-INV-200`）。
+5. **Layer 5（物理进程本地物化）**：5 个独立的 `StageEngineCoreProc` 子进程各自拉起后，才在**本进程内**把对应强类型 StageConfig 物化为 `VllmConfig`，分别加载各自子权重并构建独立的 `OmniARScheduler`/`OmniGenerationScheduler` 与 `StagePool` 客户端句柄。整个过程控制面零 CUDA 污染、零配置错位 `[A][B]`。
+
+</details>
 
 ### 4.2 MRv2 全面转正与 V1 Runner 移除
 
@@ -367,4 +348,4 @@ flowchart TD
 - 四类异构载荷（特别是跨范式 `AR → DiT` 的 **Paged KV Block Table**）如何在 7 种 D2H2D `OmniConnector` 上流转？
 - 当交互升级为全双工实时语音、世界模型长时推演与 **VeRL-Omni** RL 训练 Rollout 时，控制面如何托管跨轮次状态与防串音？
 
-请继续阅读 **[第 03 章：vLLM-Omni 副本池、跨 Stage 传输与 Session 控制](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)**；如果你希望直接看到这套运行时在 Qwen3-Omni 上逐层压榨 5.4× 吞吐与 89.3% TTFP 降幅的实战复盘，可跳转 **[第 04 章：Qwen3-Omni 多阶段推理六层优化复盘](./04_Qwen3-Omni多阶段推理六层优化复盘.md)**；若想对比 SGLang-Omni 对同一拓扑与通信问题的不同解法，可交叉参阅 **[第 08 章：SPG 拓扑理论与部署决策第一性原理](./08_SPG拓扑理论与部署决策第一性原理.md)** 与 **[第 12 章：双框架十维架构对决与口径审计](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)**。
+请继续阅读 **[第 03 章：vLLM-Omni 副本池、跨 Stage 传输与 Session 控制](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)**；如果你希望直接看到这套运行时在 Qwen3-Omni 上逐层压榨 5.42× 吞吐与 89.3% TTFP 降幅的实战复盘，可跳转 **[第 04 章：Qwen3-Omni 多阶段推理六层优化复盘](./04_Qwen3-Omni多阶段推理六层优化复盘.md)**；若想对比 SGLang-Omni 对同一拓扑与通信问题的不同解法，可交叉参阅 **[第 08 章：SPG 拓扑理论与部署决策第一性原理](./08_SPG拓扑理论与部署决策第一性原理.md)** 与 **[第 12 章：双框架十维架构对决与口径审计](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)**。

@@ -3,15 +3,15 @@
 > 一套面向 **AI Infrastructure 架构师、推理引擎开发者与多模态系统工程师** 的深度架构教材与离线交互式阅读门户：
 > 基于 2026 年 **14 份一手 S/A 级论文、官方文档、工程博客与源码核验报告**，全景拆解 **vLLM-Omni** 与 **SGLang-Omni** 的 Stage Graph 与 SPG 拓扑理论、跨阶段数据面（D2H2D / 跨范式 `AR→DiT` Paged KV vs. 4 层放置感知零拷贝 CUDA IPC）、Qwen3-Omni 六层优化、Diffusion Continuous Batching / MixFusion / Sequence Parallel（CUDA vs. Ascend NPU）、Dual-AR 单 CUDA Graph 与 Full-Duplex 全双工交互运行时。
 
-> **在线电子书（GitHub Pages）**：[https://yuancaoyaohw.github.io/omni-serving-book/](https://yuancaoyaohw.github.io/omni-serving-book/)（支持 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧常驻系统定位雷达、证据分级过滤、`10` 张交互式精绘 SVG 架构蓝图、`8` 个正文交互式原理微模型、`6` 大全屏工程实验室、Mermaid 缩放灯箱、术语悬浮速查卡与暗/亮双主题）
+> **在线电子书（GitHub Pages · v2.0 亮色纸感主题）**：[https://yuancaoyaohw.github.io/omni-serving-book/](https://yuancaoyaohw.github.io/omni-serving-book/)（默认亮色纸感阅读体验并支持暗色切换，内置 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧常驻系统定位雷达、证据分级过滤、`10` 张分步故事板 SVG 架构蓝图、`8` 个极简交互原理微模型、`6` 大全屏工程实验室、Mermaid 缩放灯箱与术语悬浮速查卡）
 
 ## 证据分级与资料基线
 
 - **证据分级**：
   - `[A]` 官方源码、配置文件或上游主干实现直接证实
   - `[B]` 官方论文（`arXiv:2602.02204v1`、`arXiv:2610.09307v1`）、官方架构文档或官方工程博客明确说明
-  - `[C]` 社区基准或第三方横向实测对比
-  - `[D]` 基于公开源码与量化公式的工程推导
+  - `[C]` 社区基准、第三方实测或公开竞品横向对比
+  - `[D]` 基于公开源码与量化公式的工程推导与量级核算
   - `[U]` 未公开、路线图演进中或引用链接不可用（如 `test_qwen3_omni_multi_replicas.json` `HTTP 404`），绝不编造
 - **14 份一手主源**：全部 14/14 一手主源均经实时核验，覆盖 2026-02 至 2026-12 的双框架完整演进主线，并在第 12 章对文档快照与上游 `main` 分支差异以及跨框架 Benchmark 口径进行透明审计。
 
@@ -45,8 +45,8 @@
 - [11 Full-Duplex 全双工交互式运行时](./textbook/11_Full-Duplex全双工交互式运行时.md)（`Graph → Persistent Session → SPG` · `/v1/realtime` · `response_id` 穿透打断 · 3 级播放感知提交 · `drop-oldest` 反馈边 · Full-Duplex-Bench）
 
 ### 第四篇 · 双框架对决与工程实战手册
-- [12 vLLM-Omni 与 SGLang-Omni 十维架构对决与口径审计](./textbook/12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)（10 维全景对照 · 文档 vs. 主干演进差 · Benchmark 口径警示 · 场景化选型矩阵与下代收敛研判）
-- [附录 · 全模态推理系统工程实战与推演手册](./textbook/附录_全模态推理系统工程实战与推演手册.md)（多角色精读路线 · 双框架核心配置/连接器全景速查 · 架构推演题 · 上线红线检查表）
+- [12 vLLM-Omni 与 SGLang-Omni 十维架构对决与口径审计](./textbook/12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)（10 维全景对照 · 文档与 `main` 分支演进差审计 · 跨框架 Benchmark 裸比红线 · 下代融合架构收敛研判）
+- [附录 · 全模态推理系统工程实战与推演手册](./textbook/附录_全模态推理系统工程实战与推演手册.md)（§1 场景化选型决策树与八大生产选型矩阵 · §2 六大排障 SOP · §3 12 道硬核定量推演题 · §4 14 份一手资料与双框架源码/配置符号总目录）
 
 ## 6 大交互式全模态工程实验室
 

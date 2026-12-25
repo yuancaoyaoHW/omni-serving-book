@@ -1,42 +1,36 @@
-# 第 12 章 vLLM-Omni 与 SGLang-Omni 十维架构对决与口径审计
+# 第 12 章：vLLM-Omni 与 SGLang-Omni 十维架构对决与口径审计
 
-> **本章证据分级图例**
-> - `[A]` 直接来自上游源码仓库（`vllm-project/vllm-omni`、`sgl-project/sglang-omni` `main` 分支）、配置文件（`pipeline.py`、`qwen3_omni_moe.yaml`、`comm/*.py`、`stage/runtime.py` 等）或模块架构不变量核验
-> - `[B]` 直接来自全部 14 份一手学术论文、官方技术博客与官方架构/开发者设计文档（含正文表格与 SVG 原图数据点）
-> - `[C]` 来自经核验的公开评测基线或外部基准对比（含匿名化 `OSS 1/2/3` 竞品对照、Full-Duplex-Bench 与 Seed-TTS 公开评测集）
-> - `[D]` 基于 `[A]/[B]/[C]` 给出的解析推导、架构归因、量化估算或演进研判
-> - `[U]` 公开资料缺失、特性尚在演进路线图、次级引用返回 `HTTP 404` 或原报告未披露信息（**严禁臆测或编造**）
+## 1. 同一批全模态模型，vLLM-Omni 与 SGLang-Omni 究竟赢在哪、弱在哪？
 
----
+**两大框架不是谁消灭谁，而是占领了两个互补高地：vLLM-Omni 凭 79 条模型线、全栈 Diffusion/SP、5 大异构硬件与 VeRL-Omni 称雄“广度生态”；SGLang-Omni 凭单卡 H200 18/18 吞吐第一、4 层零拷贝 IPC、同卡 MPS 权重共享与全双工闭环称雄“NVIDIA 极简单卡密度”。** `[A][B][C][D]`
 
-> **系统定位锚（Macro ↔ Micro）**
-> - **全栈坐标与上下游**：`L0 · 全局对比与口径审计` · 上游 [第 00 章](./00_总览与技术地图.md)–[第 11 章](./11_Full-Duplex全双工交互式运行时.md) 全栈拆解 → **本章（双框架横向终局对决与方法论审计）** → 下游 [附录 · 工程实战与推演手册](./附录_全模态推理系统工程实战与推演手册.md)
-> - **服务的因果主链**：横向贯通全书八大因果链（[第 00B 章](./00B_全栈因果地图与单请求解剖标本.md) `C1–C8`），解释同一批全模态模型（Qwen3-Omni、Qwen3-TTS、Fish Audio S2 Pro、MiniCPM-o 4.5、HunyuanImage-3.0 等）为何在两大引擎中演化出截然不同的拓扑、数据面、图捕获与全双工解法 `[A][B][D]`
-> - **反事实雪崩（口径失真后果）**：若把 SGLang-Omni 的单卡 H200 默认单实例数字直接除以 vLLM-Omni 的 2×/3×H100/H200 递进栈数字，或将 2026-10 报告（`ee8fdab1d`）中的 opt-in MRv2 缺陷直接套用到 2026-12 已移除 V1 的主干代码，架构评审与容量预算将出现系统性误判 `[B][D]`
+**先看一个最容易坑惨架构评审的真实对比陷阱。** 打开两家官网的 Qwen3-Omni 成绩单：SGLang-Omni 写着单卡 H200 跑到 **`14.4 req/s` / p95 TTFA `0.41 s`**，而 vLLM-Omni 写着 2×H200 `C=16` Mean TTFP **`379.6 ms`**、3×GPU `c=64` 跑到 **`11.7 req/s`** `[B][C]`。很多工程师顺手一除就得出“谁比谁快几倍”的草率结论——**但细查口径就会发现，两边的卡数、输入输出长度（`max 256 tok` 短句 vs `2,500/900` 长上下文）、并发度与延迟统计点（p95 TTFA vs Mean TTFP）没有一项相同** `[B][D]`！
 
----
+**三个最容易混掉的口径与版本红线**：
+- **别把 `TTFP / TTFA` 混成 `TTFT`，也别混算音频吞吐与文本吞吐**：`TTFT` 测的是首个文本 token，而 `TTFP / TTFA` 必须等到首个**可解码的有效 PCM 音频包**抵达；同理，Fish S2 Pro 的 `126 tok/s` 测的是声学码本 Backbone（不含 Vocoder），而 `612.1 audio s/s` 测的是每秒生成的音频时长 `[B][D]`。
+- **别拿 2026-10（`ee8fdab1d`）的旧报告评价 2026-12 主干代码**：vLLM-Omni 的 MRv2 已从当时带 3 项公开缺陷的 opt-in 实验路径全面转正并移除 V1 Runner；SGLang-Omni 的 `main` 源码也已进化出原生二进制 `DataRef.header` 与 `StreamChunkBatchMessage`，领先于静态 HTML 文档 `[A][B]`。
+- **别拿博客示意图当模型参数真值**：Qwen3-Omni 跨源文档存在 `28L` vs `48L` 与 `16` vs `8` RVQ 口径差异，容量预算一律以目标权重仓库的 `config.json` 为准 `[A][B][D]`。
 
-## 1. 本章技术目标与 60 秒高管决策速查卡
+### 60 秒高管决策速查卡（Executive Decision Cheat Sheet）
 
-在前面十一章中，我们分别沿两条纵向主线拆解了 2026 年两大开源全模态推理引擎的内部机理：[第 02–07 章](./02_vLLM-Omni演进与Stage_Graph范式.md)深入剖析了 **vLLM-Omni** 的 Stage Graph 演进、`StagePool`、Qwen3-Omni 六层优化栈以及 Diffusion / MixFusion / Sequence Parallel 与多硬件生态；[第 08–11 章](./08_SPG拓扑理论与部署决策第一性原理.md)完整还原了 **SGLang-Omni** 的 SPG 拓扑形式化、源码调用链、四层零拷贝通信平面、Dual-AR 单 CUDA Graph 与 Full-Duplex 交互运行时。
+| 决策维度 | vLLM-Omni（2026-12 主干基线） | SGLang-Omni（2026-10~12 主干基线） | 选型定锤一句话 |
+| :--- | :--- | :--- | :--- |
+| **核心版图与主场** | 6 大工作负载族 **79 条模型线**（含 38 条图文/视频 DiT、4 世界模型、3 VLA）、5 大硬件平台、VeRL-Omni RL `[B]` | AR Omni / TTS / ASR 极致单卡性能（H200 **18/18** 单实例吞吐第一）、同卡 MPS+IPC 权重共享、全双工 `/v1/realtime` 闭环 `[B][C]` | **多模态广度 + Diffusion + 国产芯片 + RL** 看 vLLM-Omni；**NVIDIA 单卡高密语音/全双工** 看 SGLang-Omni `[D]` |
+| **拓扑与放置形式化** | 5 层 `resolve_omni_config()` + **`StagePool`** 水平副本池（无共享 collective world）+ 部署期融合（1 卡 TTS 胜 2 卡 `1.20×–2.61×`） `[A][B]` | **SPG 五元组** $\mathcal{T}=(\mathcal{G},\pi,r,q,\mu)$ + 同步粒度×瓶颈资源×常驻状态三特征 + 同卡 3 副本 MPS+IPC（`1.60×–2.05×`） `[A][B]` | 双方均摒弃“1 模块 = 1 进程”架构直译；SGLang 拓扑数学化与同卡复用更深，vLLM 副本池与跨卡容错更全 `[D]` |
+| **数据面代差与互补** | 7 种 `OmniConnectorBase` **目前全为 D2H2D**（直连 D2D 在路线图 `[U]`），但率先实现**跨范式 `AR → DiT` Paged KV** 直落 Diffusion KV 池 `[A][B]` | **4 层放置感知零拷贝 D2D**：`LOCAL_OBJECT` → Direct CUDA IPC → Pooled `64 KiB` `CudaIpcRelay`（`stranded_slots` 防 UAF + `transfer_kv_per_layer_mla`）→ 无 etcd `MooncakeRelay` `[A][B]` | **同机 GPU 间零拷贝延迟** SGLang 领先一代；**跨范式 `AR → DiT` 分页 KV 与多厂商连接器** vLLM 独步 `[A][B]` |
+| **CUDA Graph 与执行器** | **MRv2 全面转正并移除 V1 Runner**；按阶段差异化捕获（Thinker/Talker 外图 + Predictor `torch.compile(epilogue_fusion=False)` + Code2Wav 内图）；步间隙 `2.8 ms → 41 µs` `[A][B]` | PR `#153` 将 Dual-AR（Slow+Sampling+Fast 9 步）合入**统一单 CUDA Graph**（S2 Pro Backbone `55.6 → 88 → 126 tok/s`）；`OmniScheduler` 集成 DFlash/EAGLE3 `[A][B]` | 双方均死磕 CPU dispatch 税；vLLM 适配随机采样 Talker 更通用，SGLang 单图融合 Dual-AR 更极致 `[D]` |
+| **Diffusion 与全双工边界** | Diffusion Step CB + **MixFusion**（H200 `-13.7%`）+ 4 种 SP（CUDA 零 SM CE + Ascend 侧流 HCCL）；`/v1/duplex` 仍为 experimental `[A][B]` | 不主攻大型多卡 DiT 并行；`Graph → Persistent Session → SPG` 统一承载 Native/Turn/Cascaded，打通 `response_id` 打断 + 3 级播放提交 + Full-Duplex-Bench 实证 `[A][B]` | **Diffusion 与全双工构成最鲜明的结构性不对称**——各自握有对方的当前空白地带 `[B][D]` |
+| **口径审计红线** | 2026-10 (`ee8fdab1d`) MRv2 尚为 opt-in 且有 3 项公开缺陷；2026-12 已全面转正；Qwen3-Omni 基准多为 2×/3×H100/H200 长上下文或 Seed-TTS `[B]` | `main` 源码已领先 HTML 文档（原生二进制 `DataRef.header`、`StreamChunkBatchMessage`）；18 模型基准为单卡 H200 默认单实例（MPS 关）对比匿名 OSS `[A][B][C]` | **严禁跨框架裸比吞吐或 TTFP/TTFA**；模型层数/RVQ 层数务必以目标 `config.json` 为准 `[A][B]` |
 
-本章不再重复单点代码细节，而是将视角拉升至**首席系统架构师的横向评审席位**，回答四个决定技术路线与生产采购的核心问题：
+<details class="ch02-note">
+<summary>本章导读坐标、全书八大因果主链（C1–C8）锚定与证据分级图例</summary>
 
-1. **十维硬核对决**：在抽象配置、部署拓扑、控制面调度、数据面零拷贝与跨范式 KV、AR/Codec/CUDA Graph、Diffusion/MixFusion/SP、全双工运行时、异构硬件生态、RL/模型广度以及技术债十个维度上，两大引擎各自的护城河与软肋究竟在哪里？
-2. **版本演进与文档-源码漂移审计**：2026 年两大框架迭代极快，论文快照、HTML 设计文档与 `main` 分支源码之间已经出现了哪些精确差异与历史缺陷（含 `ee8fdab1d` 三项 MRv2 caveat、SGLang-Omni 二进制 `DataRef.header`、`28L` vs `48L` 及 `16` vs `8` RVQ 跨源口径差异）？
-3. **Benchmark 方法论反欺诈**：为什么两家公开基准绝对不能做“跨表裸比”？如何设计一套真正 Apples-to-Apples 的公平评测 Harness？
-4. **2027 架构收敛预测**：两大路线正在哪些关键界面上彼此逼近，下一代统一全模态运行时（Unified Omni Runtime）会呈现怎样的终态骨架？
+- **全栈坐标与上下游**：`L0 · 全局对比与口径审计` · 上游 [第 00 章](./00_总览与技术地图.md)–[第 11 章](./11_Full-Duplex全双工交互式运行时.md) 全栈拆解 → **本章（双框架横向终局对决与方法论审计）** → 下游 [附录 · 工程实战与推演手册](./附录_全模态推理系统工程实战与推演手册.md)。
+- **服务的因果主链**：横向贯通全书八大因果链（[第 00B 章](./00B_全栈因果地图与单请求解剖标本.md) `C1–C8`），解释同一批全模态模型（Qwen3-Omni、Qwen3-TTS、Fish Audio S2 Pro、MiniCPM-o 4.5、HunyuanImage-3.0 等）为何在两大引擎中演化出截然不同的拓扑、数据面、图捕获与全双工解法 `[A][B][D]`。
+- **反事实雪崩（口径失真后果）**：若把 SGLang-Omni 的单卡 H200 默认单实例数字直接除以 vLLM-Omni 的 2×/3×H100/H200 递进栈数字，或将 2026-10 报告（`ee8fdab1d`）中的 opt-in MRv2 缺陷直接套用到 2026-12 已移除 V1 的主干代码，架构评审与容量预算将出现系统性误判 `[B][D]`。
+- **证据分级图例**：`[A]` 上游源码仓库与配置核验 · `[B]` 14 份一手论文/博客/官方设计文档 · `[C]` 公开评测基线或外部竞品对比（匿名 `OSS 1/2/3`、Full-Duplex-Bench、Seed-TTS） · `[D]` 解析推导、归因与演进研判 · `[U]` 未公开、路线图特性或次级引用 `HTTP 404`。
 
-> ### 60 秒高管决策速查卡（Executive Decision Cheat Sheet）
->
-> | 决策维度 | vLLM-Omni（2026-12 主干基线） | SGLang-Omni（2026-10~12 主干基线） | 选型定锤一句话 |
-> | :--- | :--- | :--- | :--- |
-> | **核心版图与主场** | 6 大工作负载族 **79 条模型线**（含 38 条图文/视频 DiT、4 世界模型、3 VLA）、5 大硬件平台、VeRL-Omni RL `[B]` | AR Omni / TTS / ASR 极致单卡性能（H200 **18/18** 单实例吞吐第一）、同卡 MPS+IPC 权重共享、全双工 `/v1/realtime` 闭环 `[B][C]` | **多模态广度 + Diffusion + 国产芯片 + RL** 看 vLLM-Omni；**NVIDIA 单卡高密语音/全双工** 看 SGLang-Omni `[D]` |
-> | **拓扑与放置形式化** | 5 层 `resolve_omni_config()` + **`StagePool`** 水平副本池（无共享 collective world）+ 部署期融合（1 卡 TTS 胜 2 卡 `1.24×–2.61×`） `[A][B]` | **SPG 五元组** $\mathcal{T}=(\mathcal{G},\pi,r,q,\mu)$ + 同步粒度×瓶颈资源×常驻状态三特征 + 同卡 3 副本 MPS+IPC（`1.60×–2.05×`） `[A][B]` | 双方均摒弃“1 模块 = 1 进程”架构直译；SGLang 拓扑数学化与同卡复用更深，vLLM 副本池与跨卡容错更全 `[D]` |
-> | **数据面代差与互补** | 7 种 `OmniConnectorBase` **目前全为 D2H2D**（直连 D2D 在路线图 `[U]`），但率先实现**跨范式 `AR → DiT` Paged KV** 直落 Diffusion KV 池 `[A][B]` | **4 层放置感知零拷贝 D2D**：`LOCAL_OBJECT` → Direct CUDA IPC → Pooled `64 KiB` `CudaIpcRelay`（`stranded_slots` 防 UAF + `transfer_kv_per_layer_mla`）→ 无 etcd `MooncakeRelay` `[A][B]` | **同机 GPU 间零拷贝延迟** SGLang 领先一代；**跨范式 `AR → DiT` 分页 KV 与多厂商连接器** vLLM 独步 `[A][B]` |
-> | **CUDA Graph 与执行器** | **MRv2 全面转正并移除 V1 Runner**；按阶段差异化捕获（Thinker/Talker 外图 + Predictor `torch.compile(epilogue_fusion=False)` + Code2Wav 内图）；步间隙 `2.8 ms → 41 µs` `[A][B]` | PR `#153` 将 Dual-AR（Slow+Sampling+Fast 9 步）合入**统一单 CUDA Graph**（S2 Pro Backbone `55.6 → 88 → 126 tok/s`）；`OmniScheduler` 集成 DFlash/EAGLE3 `[A][B]` | 双方均死磕 CPU dispatch 税；vLLM 适配随机采样 Talker 更通用，SGLang 单图融合 Dual-AR 更极致 `[D]` |
-> | **Diffusion 与全双工边界** | Diffusion Step CB + **MixFusion**（H200 `-13.7%`）+ 4 种 SP（CUDA 零 SM CE + Ascend 侧流 HCCL）；`/v1/duplex` 仍为 experimental `[A][B]` | 不主攻大型多卡 DiT 并行；`Graph → Persistent Session → SPG` 统一承载 Native/Turn/Cascaded，打通 `response_id` 打断 + 3 级播放提交 + Full-Duplex-Bench 实证 `[A][B]` | **Diffusion 与全双工构成最鲜明的结构性不对称**——各自握有对方的当前空白地带 `[B][D]` |
-> | **口径审计红线** | 2026-10 (`ee8fdab1d`) MRv2 尚为 opt-in 且有 3 项公开缺陷；2026-12 已全面转正；Qwen3-Omni 基准多为 2×/3×H100/H200 长上下文或 Seed-TTS `[B]` | `main` 源码已领先 HTML 文档（原生二进制 `DataRef.header`、`StreamChunkBatchMessage`）；18 模型基准为单卡 H200 默认单实例（MPS 关）对比匿名 OSS `[A][B][C]` | **严禁跨框架裸比吞吐或 TTFP/TTFA**；模型层数/RVQ 层数务必以目标 `config.json` 为准 `[A][B]` |
+</details>
 
 ---
 
@@ -63,9 +57,9 @@
 
 #### 维度 1 · 抽象层与配置体系：五层强类型解析 vs. SPG 形式化五元组
 
-**核心工程张力**：全模态模型一旦打破“单模型 = 单前向”的纯文本假设，最大的代码腐化来源就是**“模型拓扑、部署放置与引擎参数三者缠绕”**——改一次卡数就得改模型代码，或者增加一个副本就得重写路由逻辑。
+**核心工程张力**：全模态模型一旦打破“单模型 = 单前向”的纯文本假设，最大的代码腐化来源就是“**模型拓扑、部署放置与引擎参数三者缠绕**”——改一次卡数就得改模型代码，或者增加一个副本就得重写路由逻辑。
 
-- **vLLM-Omni（详见[第 02 章](./02_vLLM-Omni演进与Stage_Graph范式.md)）**在 2026 年末彻底废除了早期的 `stage_args` YAML 路径，确立了**五层单向配置解析流水线** `[A][B]`：
+- **vLLM-Omni**（详见[第 02 章](./02_vLLM-Omni演进与Stage_Graph范式.md)）在 2026 年末彻底废除了早期的 `stage_args` YAML 路径，确立了**五层单向配置解析流水线** `[A][B]`：
   - Layer 1 将唯一逻辑拓扑真相源 `PipelineConfig` 与部署期覆盖 `DeployConfig` 严格分离（后者严禁篡改模型图）；
   - Layer 2 的 `resolve_omni_config()` 调用 `StageConfigFactory.create_from_model()` 与 `VllmOmniConfig.from_pipeline_config()` 合并 CLI/Python 覆写，产出三类强类型配置（`VllmOmniARStageConfig` / `VllmOmniGenerationStageConfig` / `VllmOmniDiffusionStageConfig`）；
   - Layer 3 经不可变交接信封 `OmniConfigResolution` 交付启动根；
@@ -73,7 +67,7 @@
   - Layer 5 才在物理引擎进程内本地物化 `VllmConfig` 与 `OmniDiffusionConfig`，确保控制面全程 transport-safe。
   - 同时，vLLM-Omni 为 Entrypoints、Orchestrator、StageRuntime、AR Runtime、Diffusion Runtime 与 OmniConnector 分别定义了正式的**模块不变量编号**（`ENTRY-INV-*`、`ORCH-INV-*`、`STAGE-INV-*`、`DIFF-RUNTIME-INV-*`、`BATCH-INV-*`、`CONNECTOR-INV-*`），用契约守住大型社区代码库的演进边界 `[A][B]`。
 
-- **SGLang-Omni（详见[第 08 章](./08_SPG拓扑理论与部署决策第一性原理.md)、[第 09 章](./09_SGLang-Omni源码调用链与Pipeline内部机制.md)）**则在 Issue `#188` 重构中把早期冗余的 8–10 层调用栈削平为极简四层（`Coordinator → Stage → Scheduler → ModelRunner`），并将物理部署抽象为数学上闭合的 **SPG 五元组** `[A][B]`：
+- **SGLang-Omni**（详见[第 08 章](./08_SPG拓扑理论与部署决策第一性原理.md)、[第 09 章](./09_SGLang-Omni源码调用链与Pipeline内部机制.md)）则在 Issue `#188` 重构中把早期冗余的 8–10 层调用栈削平为极简四层（`Coordinator → Stage → Scheduler → ModelRunner`），并将物理部署抽象为数学上闭合的 **SPG 五元组** `[A][B]`：
   $$\mathcal{T} = (\mathcal{G}, \pi, r, q, \mu)$$
   其中逻辑阶段图 $\mathcal{G}=(S, E)$ 通过把一切循环反馈封入 Stage 内部而保持 DAG 属性；$\pi$ 划分逻辑进程组，$r_\ell$ 定副本数，$q_\ell$ 定 TP rank 数，$\mu$ 定宿主机与设备放置。配置字段划分为**三消费组**（Stage 顶层由父进程消费、`engine.*` 透传 SGLang `ServerArgs`、`factory.*` 按形参注入且未知键构图期报错），并强制剥离 `device`（仅设备类型）与父进程注入的 `gpu_id`。父进程在 `prepare_pipeline_runtime()` 完成 4 步静态编译与显存比例总和校验后通过 `spawn` 拉起子进程，子进程永不重编译；更进一步，SGLang-Omni 在三条不变式（本地实现正确、固定副本绑定 $\beta_a$、边契约守恒）下通过因果序归纳证明了**任意物理拓扑变换与逻辑图 $\mathcal{G}$ 的语义严格等价** `[B]`。
 
@@ -143,7 +137,7 @@
 **核心工程张力**：全模态语音解码单条请求就要执行数百次极短的前向（Talker + MTP/Fast AR + ConvNet 声码器），Python/PyTorch CPU dispatch 税往往远超 GPU 算力耗时；与此同时，Thinker、Talker、Fast AR/MTP 拥有完全不同的 KV Cache 生命周期与采样随机性约束 `[B][D]`。
 
 - **SGLang-Omni 从模型本质抽离的抽象边界与 Dual-AR 单图融合（详见[第 01 章](./01_全模态模型解剖与计算特征.md)、[第 10 章](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md)）**：
-  - 维护者通过解剖 Fish Audio S2 Pro 与 Qwen3-Omni 明确了**“4 可统一 vs. 2 必须差异化”**边界：LLM Backbone、四阶段 Staging、Codebook/Vocoder 后处理回调与 Tensor Relay 必须统一；但 **Talker 实体（带独立 Paged KV 的完整服务）不可与 Fast AR（附着于主前向的帧内后处理）硬合同一 Runner**，且三类 KV 必须区别治理——Thinker（`Paged + RadixCache`）、Talker（输入是经 `ResizeMLP` 投影的连续向量，**无法直接用 token-ID RadixCache**，仅 `Paged`，若复用意图前缀需按 speaker/style 定制键）、Fast AR/MTP（长度恒定如 `11`，**预分配 Static KV 每帧 `.zero_()` 清零**）`[B]`。
+  - 维护者通过解剖 Fish Audio S2 Pro 与 Qwen3-Omni 明确了“**4 可统一 vs. 2 必须差异化**”边界：LLM Backbone、四阶段 Staging、Codebook/Vocoder 后处理回调与 Tensor Relay 必须统一；但 **Talker 实体（带独立 Paged KV 的完整服务）不可与 Fast AR（附着于主前向的帧内后处理）硬合同一 Runner**，且三类 KV 必须区别治理——Thinker（`Paged + RadixCache`）、Talker（输入是经 `ResizeMLP` 投影的连续向量，**无法直接用 token-ID RadixCache**，仅 `Paged`，若复用意图前缀需按 speaker/style 定制键）、Fast AR/MTP（长度恒定如 `11`，**预分配 Static KV 每帧 `.zero_()` 清零**）`[B]`。
   - 在 Fish Audio S2 Pro 上（PR `#153`），针对 Slow AR 图外跑 9 步 μs 级 Fast AR 形成瓶颈的问题，SGLang-Omni 未采用双图切换，而是以 **Deferred Graph Capture + Persistent Buffers + In-place Ops + Greedy `torch.argmax`**（消除 `torch.multinomial` 引发的 Host-Device Sync）将 `Slow AR + Constrained Sampling + Fast AR 9 步` 统一录进**单个 CUDA Graph**（多 batch size 共享 `global_graph_memory_pool`，显存锁定仅等于最大 batch high-water mark），把 Speech Codec LLM Backbone 稳态吞吐（不含 Vocoder）从 Eager **`55.6 tok/s`** 推升至单图 **`88 tok/s`（`1.58×`）**、叠加全模型 `torch.compile` 后达 **`126 tok/s`（`2.27×`）** `[A][B]`。
 
 - **vLLM-Omni 按阶段差异化录图、MRv2 转正与 68× 气泡压缩（详见[第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md)）**：
@@ -206,7 +200,7 @@
 #### 维度 9 · RL 后训练协同、模型版图与生态广度
 
 - **vLLM-Omni（生态广度与训推一体之王）**：
-  - 覆盖 **6 大工作负载族共 79 条模型线**（AR Omni 8、Full-Duplex 2+1、TTS/Audio 24、Image DiT/Hybrid 24、Video DiT 14、World Models 4、VLA 3）与 **7 大服务表面**（含 OpenPI msgpack WS）`[B]`；
+  - 覆盖 **6 大工作负载族共 79 条模型线**（AR Omni 8、Full-Duplex 2 原生+1 复用、TTS/Audio 24、Image DiT/Hybrid 24、Video DiT 14、World Models 4、VLA 3）与 **7 大服务表面**（含 OpenPI msgpack WS）`[B]`；
   - 内置统一量化工厂（FP8/INT8、ModelOpt FP8/NVFP4、GGUF、AutoRound、SVDQuant W4A4、bitsandbytes、MXFP8/MXFP4），遵循“默认仅量化 DiT 主体或 AR Thinker，声码器/VAE/编码器保持高精度”的克制作用域 `[B]`；
   - 深度接入 **VeRL-Omni** 多模态强化学习训推闭环（FlowGRPO / Omni-PPO / DPO），不侵入训练循环而是暴露窄控制面：异步生成 API、Collective RPC、Worker Extensions、Diffusion LoRA 热插拔、**Level-1 Sleep/Wake**，以及免销毁引擎原地切换至 logprob 流水线的 **Custom Pipeline Re-initialization**；ComfyUI 定位为调用 OpenAI 端点的薄外部客户端 `[B]`。
 
@@ -251,17 +245,22 @@ flowchart LR
 
 1. **配置与控制面分界**：2026-02 原始论文依赖 `stage_args` 与手写 `PreProcess/Forward/Transfer Fn`；2026-10 技术报告演进为 3 层组合（`Pipeline Registry + Deploy Overlay + Parallel Strategy`），事件驱动 Orchestrator 仅在两阶段 Qwen3-TTS 默认开启；而 **2026-12 最新主干已彻底删除 `stage_args`**，升级为 5 层 `resolve_omni_config()`，并将事件驱动 Orchestrator 全面设为默认（PR `#8675`）`[A][B]`。
 2. **执行器分界（V1 → MRv2）**：2026-10 报告（commit `ee8fdab1d`）阶段支持同一流水线 per-stage 混排 V1 与实验性 MRv2（仅 CUDA 上 Qwen3-TTS 默认 MRv2）；至 **2026-12 最新架构文档，MRv2 已全面转正，历史 V1 后台构建器及 GPU/NPU/XPU V1 Runner 均已从主干移除** `[A][B]`。
-3. **`ee8fdab1d` 三项 MRv2 历史缺陷透明审计（严防误读旧报告）**：`2610.09307v1` 以极高的工程透明度记录了 MRv2 在转正前夕（2026-10）暴露的三类真实缺陷，为生产升级提供了必查回归清单 `[B]`：
-   - **Caveat 1（跨模型状态属性泄露）**：在 `ee8fdab1d` 上，Qwen3-Omni 的 MRv2 profile（PR `#8223`）默认直接启动失败——共享的 MRv2 model-state 代码无保护地读取了一个仅 fused Qwen3-TTS talker 才定义的 streaming-decoder 属性；论文 Table 3/4 的 MRv2 成绩（$C=32$ 降 TTFP `53.0%`、RTF `2.00×`）是在附加了针对该属性的 **1-line guard** 后测得 `[B]`。
-   - **Caveat 2（纯文本高并发进程退出）**：在 1×H200 Text-Only 路由评测（Table 5）中，MRv2 在 $C=32$ 下不仅比默认 V1 更慢（TTFT `~1.0 s` / E2EL `~16.5 s` vs V1 `860.1 ms` / `13.73 s`），而且在两次独立运行的第三次 $C=32$ 重复中 Thinker 意外退出导致 **`32/128` 请求失败** `[B]`。
-   - **Caveat 3（语音停机失效致 WER 暴涨）**：在 MiniCPM-o 4.5 评测（Table 14）中，opt-in turn-mode MRv2 profile（PR `#8222`）虽在 $C=8$ 下跑出 `5.49 req/s`（TTFP `658 ms`），却在 **`13%` 的输出样本中无法可靠停止**（目标句后继续追加无关语音），导致 Whisper **WER 从 V1 默认的 `1.6%` 飙升至 `12.9%`**（原生 chat template 为 `11.0%`），论文因此拒绝将其计入正式对比表 `[B]`。
-   - **审计启示**：在升级至 2026-12 MRv2-only 主干前，运维团队必须在自有音频测试集上强制执行 **“EOS 停机完整性 + Whisper WER + 长压测多次重复零退进程”** 三项回归门禁 `[D]`。
+3. **`ee8fdab1d` 三项 MRv2 历史缺陷透明审计（升级回归门禁清单）**：在 2026-12 MRv2-only 主干上线前，运维团队必须在自有音频集上强制执行 **“EOS 停机完整性 + Whisper WER + 长压测零退进程”** 三项门禁 `[B][D]`。
+
+<details class="ch02-note">
+<summary>核对 <code>ee8fdab1d</code> 上暴露的三项 MRv2 历史 Caveat 详情（另见第 02 章 §3.3）</summary>
+
+- **Caveat 1（跨模型状态属性泄露）**：在 `ee8fdab1d` 上，Qwen3-Omni 的 MRv2 profile（PR `#8223`）默认直接启动失败——共享的 MRv2 model-state 代码无保护地读取了一个仅 fused Qwen3-TTS talker 才定义的 streaming-decoder 属性；论文 Table 3/4 的 MRv2 成绩（$C=32$ 降 TTFP `53.0%`、RTF `2.00×`）是在附加了针对该属性的 **1-line guard** 后测得 `[B]`。
+- **Caveat 2（纯文本高并发进程退出）**：在 1×H200 Text-Only 路由评测（Table 5）中，MRv2 在 $C=32$ 下不仅比默认 V1 更慢（TTFT `~1.0 s` / E2EL `~16.5 s` vs V1 `860.1 ms` / `13.73 s`），而且在两次独立运行的第三次 $C=32$ 重复中 Thinker 意外退出导致 **`32/128` 请求失败** `[B]`。
+- **Caveat 3（语音停机失效致 WER 暴涨）**：在 MiniCPM-o 4.5 评测（Table 14）中，opt-in turn-mode MRv2 profile（PR `#8222`）虽在 $C=8$ 下跑出 `5.49 req/s`（TTFP `658 ms`），却在 **`13%` 的输出样本中无法可靠停止**（目标句后继续追加无关语音），导致 Whisper **WER 从 V1 默认的 `1.6%` 飙升至 `12.9%`**（原生 chat template 为 `11.0%`），论文因此拒绝将其计入正式对比表 `[B]`。
+
+</details>
 
 ---
 
 ### 3.2 SGLang-Omni `main` 分支领先 HTML 文档的三处源码漂移
 
-对 SGLang-Omni 官方开发者文档（`main.html`、`pipeline.html`、`communication.html`）与上游 `sgl-project/sglang-omni` `main` 分支 20+ 核心源码文件逐行核验后，确认以下三处正向演进漂移（代码实现已比静态 HTML 文档更先进）`[A][B]`：
+对 SGLang-Omni 官方开发者文档（`main.html`、`pipeline.html`、`communication.html`）与上游 `sgl-project/sglang-omni` `main` 分支 20+ 核心源码文件逐行核验后，汇总以下三处正向演进漂移（代码实现已比静态 HTML 文档更先进；逐文件源码上下文另见 [第 09 章 §7](./09_SGLang-Omni源码调用链与Pipeline内部机制.md)）`[A][B]`：
 
 | 漂移点 | 官方 HTML 文档旧描述 | 上游 `main` 分支最新源码实况 | 架构与性能影响 |
 | :--- | :--- | :--- | :--- |

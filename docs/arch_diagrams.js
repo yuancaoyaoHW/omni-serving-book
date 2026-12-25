@@ -1,6 +1,6 @@
-/* Omni-Serving Precision Interactive Architecture Blueprints
- * 100% offline, zero external deps, pure CSS-variable dark/light theming.
- * Exposes window.OMNI_ARCH_DIAGRAMS = { has, meta, mount, mountAll }.
+/* Omni-Serving Interactive Architecture Storyboards (v2.0 · DeepSeek Ch 02 guideFigure Aesthetic)
+ * 100% offline, zero external deps, pure CSS-variable Light-First / Dark theming.
+ * Exposes window.OMNI_ARCH_DIAGRAMS = { ids, has, meta, mount, mountAll }.
  */
 (function () {
   "use strict";
@@ -12,190 +12,167 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
 
+  // =========================================================================
+  // Scoped Editorial Light-First Styles (mirrors DeepSeek Ch 02 .chapter-guide)
+  // =========================================================================
   function ensureStyles() {
     if (typeof document === "undefined" || document.getElementById("omni-arch-style")) return;
     const style = document.createElement("style");
     style.id = "omni-arch-style";
     style.textContent = `
-      .omni-arch-card {
-        margin: 18px 0 22px;
-        border: 1px solid var(--border, #263142);
-        border-left: 3px solid var(--accent, #58a6ff);
-        border-radius: 11px;
-        background: var(--bg-panel, #161d27);
+      .omni-arch-card.chapter-guide {
+        margin: 0;
+        border: 1px solid var(--border, #d6dee7);
+        border-left: 1px solid var(--border, #d6dee7);
+        border-radius: 12px;
+        background: var(--bg-panel, #ffffff);
+        box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
         overflow: hidden;
+        container-type: inline-size;
       }
-      .omni-arch-bar {
+      .omni-arch-card.chapter-guide .arch-header {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px 12px;
-        padding: 9px 14px;
-        background: var(--bg-elev, #131922);
-        border-bottom: 1px solid var(--border-soft, #1d2635);
+        padding: 10px 14px;
+        background: var(--bg-elev, #ffffff);
+        border-bottom: 1px solid var(--border-soft, #e6ecf2);
       }
-      .omni-arch-head {
-        display: inline-flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-      }
-      .omni-arch-badge {
-        font-family: var(--font-mono, monospace);
-        font-size: 10.5px;
+      .omni-arch-card.chapter-guide .arch-card-title {
+        font-size: 14px;
         font-weight: 700;
-        color: var(--accent, #58a6ff);
-        background: var(--accent-bg, rgba(88,166,255,0.14));
-        border: 1px solid var(--accent, #58a6ff);
-        border-radius: 999px;
-        padding: 1px 8px;
-        white-space: nowrap;
+        color: var(--text, #1b2430);
+        line-height: 1.4;
       }
-      .omni-arch-title {
-        font-size: 13px;
-        font-weight: 700;
-        color: var(--text, #e6edf3);
-      }
-      .omni-arch-actions {
+      .omni-arch-card.chapter-guide .arch-actions {
         display: inline-flex;
         align-items: center;
         gap: 8px;
+        flex-shrink: 0;
       }
-      .omni-arch-hint {
-        font-size: 11px;
-        color: var(--text-dim, #627086);
-      }
-      .omni-arch-zoom {
-        border: 1px solid var(--border, #263142);
-        background: var(--bg, #0d1117);
-        color: var(--text-muted, #8b9ab0);
+      .omni-arch-card.chapter-guide .arch-zoom-btn {
+        border: 1px solid var(--border, #d6dee7);
+        background: var(--bg, #f6f8fa);
+        color: var(--text-muted, #526071);
         border-radius: 6px;
-        padding: 3px 9px;
-        font-size: 11.5px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.45;
         cursor: pointer;
         white-space: nowrap;
+        transition: border-color 140ms ease-out, color 140ms ease-out, background 140ms ease-out;
       }
-      .omni-arch-zoom:hover {
-        border-color: var(--accent, #58a6ff);
-        color: var(--accent, #58a6ff);
-        background: var(--bg-hover, #1e2736);
+      .omni-arch-card.chapter-guide .arch-zoom-btn:hover {
+        border-color: var(--accent, #1456c8);
+        color: var(--accent, #1456c8);
+        background: var(--bg-hover, #edf2f7);
       }
-      .omni-arch-canvas {
-        padding: 12px 14px 10px;
-        overflow-x: auto;
-        background: var(--bg-panel, #161d27);
+      .omni-arch-card.chapter-guide .arch-svg-host {
+        padding: 12px 14px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        background: var(--bg-panel, #ffffff);
       }
-      .omni-arch-canvas svg.arch-svg {
+      .omni-arch-card.chapter-guide .arch-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .omni-arch-card.chapter-guide .arch-tab {
+        border: 1px solid var(--border, #d6dee7);
+        background: var(--bg, #f6f8fa);
+        color: var(--text-muted, #526071);
+        border-radius: 7px;
+        padding: 6px 12px;
+        font-size: 12.5px;
+        font-weight: 600;
+        line-height: 1.35;
+        cursor: pointer;
+        max-width: 100%;
+        text-align: left;
+        transition: border-color 140ms ease-out, background 140ms ease-out, color 140ms ease-out;
+      }
+      .omni-arch-card.chapter-guide .arch-tab:hover {
+        color: var(--text, #1b2430);
+        border-color: var(--accent, #1456c8);
+      }
+      .omni-arch-card.chapter-guide .arch-tab.active {
+        background: var(--accent-bg, rgba(20, 86, 200, 0.08));
+        color: var(--accent, #1456c8);
+        border-color: var(--accent, #1456c8);
+      }
+      .omni-arch-card.chapter-guide .arch-canvas {
+        width: 100%;
+        min-width: 0;
+        overflow: visible;
+      }
+      .omni-arch-card.chapter-guide svg.arch-svg {
         display: block;
         width: 100%;
-        min-width: 680px;
+        min-width: 0;
+        max-width: 100%;
         height: auto;
       }
-      svg.arch-svg .arch-node {
-        cursor: pointer;
-        outline: none;
+      .omni-arch-card.chapter-guide svg.arch-svg.guide-stacked {
+        max-width: 460px;
+        margin: 0 auto;
       }
-      svg.arch-svg .arch-node .node-box {
-        transition: stroke-width 0.14s ease, filter 0.14s ease;
+      @keyframes omniGuideFadeIn {
+        from { opacity: 0; transform: translateY(2px); }
+        to { opacity: 1; transform: translateY(0); }
       }
-      svg.arch-svg .arch-node:hover .node-box,
-      svg.arch-svg .arch-node:focus-visible .node-box {
-        stroke: var(--accent, #58a6ff);
-        stroke-width: 2;
+      .omni-arch-card.chapter-guide .arch-canvas.is-switching svg.arch-svg {
+        animation: omniGuideFadeIn 160ms ease-out;
       }
-      svg.arch-svg .arch-node.is-selected .node-box {
-        stroke: var(--accent, #58a6ff);
-        stroke-width: 2.4;
+      .omni-arch-card.chapter-guide .arch-takeaway {
+        border: 0;
+        border-left: 0;
+        border-radius: 0;
+        background: transparent;
+        color: var(--text-muted, #526071);
+        padding: 2px 3px 0;
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.65;
       }
-      .omni-arch-inspector {
-        margin: 0 14px 13px;
-        padding: 10px 12px;
-        background: var(--bg-code, #0b0f14);
-        border: 1px solid var(--border-soft, #1d2635);
-        border-left: 3px solid var(--accent, #58a6ff);
-        border-radius: 8px;
-        font-size: 12.2px;
-        line-height: 1.55;
-        color: var(--text-muted, #8b9ab0);
-      }
-      .omni-arch-insp-top {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px 10px;
-        margin-bottom: 5px;
-      }
-      .omni-arch-insp-tag {
-        font-family: var(--font-mono, monospace);
-        font-size: 10.5px;
+      .omni-arch-card.chapter-guide .arch-takeaway b {
+        color: var(--text, #1b2430);
         font-weight: 700;
-        padding: 1px 7px;
-        border-radius: 999px;
-        border: 1px solid var(--accent, #58a6ff);
-        color: var(--accent, #58a6ff);
-        background: var(--accent-bg, rgba(88,166,255,0.14));
       }
-      .omni-arch-insp-name {
-        font-weight: 700;
-        font-size: 12.8px;
-        color: var(--text, #e6edf3);
-      }
-      .omni-arch-insp-meta {
+      .omni-arch-card.chapter-guide .arch-takeaway code {
         font-family: var(--font-mono, monospace);
-        font-size: 11px;
-        color: var(--ev-b, #58a6ff);
-        margin-left: auto;
-      }
-      .omni-arch-insp-desc {
-        color: var(--text, #e6edf3);
-        margin-bottom: 7px;
-      }
-      .omni-arch-insp-desc code {
-        font-family: var(--font-mono, monospace);
-        font-size: 11.2px;
-        padding: 1px 4px;
+        font-size: 12px;
+        color: var(--text, #1b2430);
+        background: var(--bg-code, #f2f5f9);
+        padding: 1px 5px;
         border-radius: 4px;
-        background: var(--bg-panel, #161d27);
-        border: 1px solid var(--border-soft, #1d2635);
-        color: var(--ev-b, #58a6ff);
       }
-      .omni-arch-pills {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 5px;
-        padding-top: 6px;
-        border-top: 1px dashed var(--border-soft, #1d2635);
+      @container (max-width: 520px) {
+        .omni-arch-card.chapter-guide .arch-header { padding: 8px 10px; }
+        .omni-arch-card.chapter-guide .arch-svg-host { padding: 10px 8px 12px; }
+        .omni-arch-card.chapter-guide .arch-tab { padding: 5px 9px; font-size: 12px; }
+        .omni-arch-card.chapter-guide .arch-takeaway { font-size: 13px; }
       }
-      .omni-arch-pill {
-        border: 1px solid var(--border, #263142);
-        background: var(--bg, #0d1117);
-        color: var(--text-muted, #8b9ab0);
-        border-radius: 6px;
-        padding: 2px 8px;
-        font-size: 11px;
-        cursor: pointer;
-      }
-      .omni-arch-pill:hover {
-        border-color: var(--accent, #58a6ff);
-        color: var(--text, #e6edf3);
-      }
-      .omni-arch-pill.active {
-        background: var(--accent-bg, rgba(88,166,255,0.14));
-        border-color: var(--accent, #58a6ff);
-        color: var(--accent, #58a6ff);
-        font-weight: 600;
-      }
-      @media (max-width: 720px) {
-        .omni-arch-hint { display: none; }
-        .omni-arch-insp-meta { margin-left: 0; }
+      @media (prefers-reduced-motion: reduce) {
+        .omni-arch-card.chapter-guide .arch-canvas.is-switching svg.arch-svg {
+          animation: none;
+        }
+        .omni-arch-card.chapter-guide .arch-tab,
+        .omni-arch-card.chapter-guide .arch-zoom-btn {
+          transition: none;
+        }
       }
     `;
     document.head.appendChild(style);
   }
 
-  // ---------- SVG Primitive Helpers ----------
+  // =========================================================================
+  // Core SVG Primitives (strictly 3 calm semantic colors: ev-b, ev-a, ev-d)
+  // =========================================================================
   function defsBlock(id) {
     const mk = (sfx, color) =>
       `<marker id="${id}-arr-${sfx}" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">` +
@@ -204,18 +181,12 @@
       ${mk("n", "var(--text-muted)")}
       ${mk("a", "var(--ev-a)")}
       ${mk("b", "var(--ev-b)")}
-      ${mk("c", "var(--ev-c)")}
       ${mk("d", "var(--ev-d)")}
-      ${mk("r", "var(--danger)")}
-      ${mk("ac", "var(--accent)")}
-      <pattern id="${id}-hatch" width="8" height="8" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
-        <line x1="0" y1="0" x2="0" y2="8" stroke="var(--danger)" stroke-width="1.3" stroke-opacity="0.32"/>
-      </pattern>
     </defs>`;
   }
 
-  function svgOpen(id, w, h, label) {
-    return `<svg class="arch-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}">
+  function svgOpen(id, w, h, label, extraClass = "") {
+    return `<svg class="arch-svg${extraClass ? " " + extraClass : ""}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}">
       ${defsBlock(id)}
       <rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" rx="10" fill="var(--bg-code)" stroke="var(--border-soft)"/>`;
   }
@@ -224,18 +195,17 @@
     const {
       fill = "var(--bg-panel)",
       stroke = "var(--border)",
-      sw = 1.2,
-      rx = 7,
+      sw = 1,
+      rx = 6,
       dash = "",
       opacity = 1,
-      cls = "",
     } = opts;
-    return `<rect${cls ? ` class="${cls}"` : ""} x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash ? ` stroke-dasharray="${dash}"` : ""}${opacity !== 1 ? ` opacity="${opacity}"` : ""}/>`;
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash ? ` stroke-dasharray="${dash}"` : ""}${opacity !== 1 ? ` opacity="${opacity}"` : ""}/>`;
   }
 
   function txt(x, y, text, opts = {}) {
     const {
-      size = 11.5,
+      size = 14,
       weight = 400,
       fill = "var(--text)",
       anchor = "start",
@@ -247,903 +217,1600 @@
   }
 
   function line(x1, y1, x2, y2, opts = {}) {
-    const { stroke = "var(--text-muted)", sw = 1.4, dash = "", arrow = "", arrowStart = "" } = opts;
-    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${sw}"${dash ? ` stroke-dasharray="${dash}"` : ""}${arrow ? ` marker-end="url(#${arrow})"` : ""}${arrowStart ? ` marker-start="url(#${arrowStart})"` : ""}/>`;
+    const {
+      stroke = "var(--border)",
+      sw = 1,
+      dash = "",
+      arrow = "",
+      opacity = 1,
+    } = opts;
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${sw}"${dash ? ` stroke-dasharray="${dash}"` : ""}${arrow ? ` marker-end="url(#${arrow})"` : ""}${opacity !== 1 ? ` opacity="${opacity}"` : ""}/>`;
   }
 
   function path(d, opts = {}) {
-    const { stroke = "var(--text-muted)", fill = "none", sw = 1.4, dash = "", arrow = "", arrowStart = "" } = opts;
-    return `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"${dash ? ` stroke-dasharray="${dash}"` : ""}${arrow ? ` marker-end="url(#${arrow})"` : ""}${arrowStart ? ` marker-start="url(#${arrowStart})"` : ""}/>`;
+    const {
+      stroke = "var(--text-muted)",
+      fill = "none",
+      sw = 1.7,
+      dash = "",
+      arrow = "",
+      opacity = 1,
+    } = opts;
+    return `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"${dash ? ` stroke-dasharray="${dash}"` : ""}${arrow ? ` marker-end="url(#${arrow})"` : ""}${opacity !== 1 ? ` opacity="${opacity}"` : ""}/>`;
   }
 
-  function pill(x, y, w, h, label, opts = {}) {
-    const {
-      fill = "var(--accent-bg)",
-      stroke = "var(--accent)",
-      color = "var(--accent)",
-      size = 9.5,
-      mono = true,
-    } = opts;
+  // =========================================================================
+  // DeepSeek Ch 02 Numbered Storyboard Engine (guideFigure)
+  // Desktop: 800 px wide (left 0..410 captions, right 426..776 -> 350×88 art)
+  // Stacked: 380 px wide (top captions, bottom 15..365 -> 350×88 art)
+  // =========================================================================
+  function guideFigure(id, stacked, label, rows) {
+    const w = stacked ? 380 : 800;
+    const step = stacked ? 197 : 118;
+    const description = rows.map(([title, first, second]) => title + "。" + first + second).join(" ");
+    let s = svgOpen(id, w, step * rows.length + 16, label + " " + description, stacked ? "guide-stacked" : "");
+    const y0 = stacked ? 28 : 39;
+    for (let i = 0; i < rows.length; i++) {
+      const [heading, first, second, drawing] = rows[i];
+      const y = 8 + step * i;
+      if (i) s += line(18, y, w - 18, y, { stroke: "var(--border)", sw: 1 });
+      s += `<g transform="translate(0 ${y})">`;
+      s += `<circle cx="28" cy="${y0 - 6}" r="12" fill="var(--accent-bg)"/>`;
+      s += txt(28, y0 - 1, String(i + 1), { size: 15, weight: 700, anchor: "middle", fill: "var(--accent)" });
+      s += txt(51, y0, heading, { size: 16.5, weight: 700, fill: "var(--text)" });
+      const x = stacked ? 18 : 51;
+      s += txt(x, y0 + 27, first, { size: 14.5, fill: "var(--text-muted)" });
+      s += txt(x, y0 + 50, second, { size: 14.5, fill: "var(--text-muted)" });
+      s += `<g transform="translate(${stacked ? "15 95" : "426 15"})">${drawing}</g></g>`;
+    }
+    return s + "</svg>";
+  }
+
+  // Right-canvas (350 × 88) micro-diagram helpers
+  const guideText = (x, y, label, color = "text", anchor = "middle", size = 13.5) =>
+    txt(x, y, label, { size, weight: 600, anchor, fill: `var(--${color})` });
+
+  const guideNote = (x, y, label, color = "text-muted", anchor = "middle", size = 13) =>
+    txt(x, y, label, { size, weight: 500, anchor, fill: `var(--${color})` });
+
+  function guideNode(x, y, w, label, color = "b", opts = {}) {
+    const h = opts.h || 32;
+    const size = opts.size || 13.5;
+    const dash = opts.dash || "";
+    const ink = color ? "ev-" + color : "text";
     return (
-      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>` +
-      txt(x + w / 2, y + h / 2 + size * 0.35, label, { size, weight: 700, fill: color, anchor: "middle", mono })
+      box(x, y, w, h, {
+        fill: color ? `var(--${ink}-bg)` : "var(--bg-panel)",
+        stroke: color ? `var(--${ink})` : "var(--border)",
+        rx: 6,
+        sw: 1,
+        dash,
+      }) + guideText(x + w / 2, y + h / 2 + size * 0.36, label, ink, "middle", size)
     );
   }
 
-  function band(x, y, w, h, title, tone) {
-    const stroke = tone ? `var(--ev-${tone})` : "var(--border)";
-    const fill = tone ? `var(--ev-${tone}-bg)` : "var(--bg-elev)";
-    const color = tone ? `var(--ev-${tone})` : "var(--text-muted)";
+  const guideArrow = (id, d, tone = "n") =>
+    path(d, {
+      stroke: tone === "n" ? "var(--text-muted)" : `var(--ev-${tone})`,
+      sw: 1.7,
+      arrow: `${id}-arr-${tone}`,
+    });
+
+  // Proportional bar row inside 350×88: left label (0..86), bar (92..242), right metric (end@350)
+  function guideBarRow(y, label, frac, valueText, color = "b") {
+    const barW = Math.max(8, Math.round(150 * Math.max(0, Math.min(1, frac))));
+    const fill = color ? `var(--ev-${color})` : "var(--border)";
+    const valInk = color ? `ev-${color}` : "text-muted";
     return (
-      box(x, y, w, h, { fill, stroke, sw: 1, rx: 9, dash: "4 3" }) +
-      txt(x + 12, y + 17, title, { size: 11, weight: 700, fill: color })
+      guideNote(0, y + 15, label, "text-muted", "start", 13) +
+      box(92, y + 4, 150, 14, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 3, sw: 0.8 }) +
+      box(92, y + 4, barW, 14, { fill, stroke: "none", rx: 3 }) +
+      guideText(350, y + 15, valueText, valInk, "end", 13)
     );
   }
 
-  const TONES = {
-    a: { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", accent: "var(--ev-a)" },
-    b: { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", accent: "var(--ev-b)" },
-    c: { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", accent: "var(--ev-c)" },
-    d: { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", accent: "var(--ev-d)" },
-    r: { fill: "rgba(248, 81, 73, 0.14)", stroke: "var(--danger)", accent: "var(--danger)" },
-    n: { fill: "var(--bg-panel)", stroke: "var(--border)", accent: "var(--text)" },
-  };
-
-  function nodeCard(nodeId, x, y, w, h, opts = {}) {
-    const {
-      tone = "n",
-      title = "",
-      sub1 = "",
-      sub2 = "",
-      tag = "",
-      monoSub = false,
-    } = opts;
-    const t = TONES[tone] || TONES.n;
-    const cx = x + w / 2;
-    let inner = box(x, y, w, h, { fill: t.fill, stroke: t.stroke, sw: 1.35, rx: 8, cls: "node-box" });
-    if (tag) {
-      inner += `<rect x="${x + 7}" y="${y + 6}" width="${Math.min(w - 14, Math.max(44, tag.length * 6.5 + 12))}" height="15" rx="7.5" fill="var(--bg-code)" stroke="${t.stroke}" stroke-width="0.9"/>`;
-      inner += txt(x + 13, y + 16.5, tag, { size: 9, weight: 700, fill: t.accent, mono: true });
+  // =========================================================================
+  // 1. omni-landscape (Ch 00)
+  // =========================================================================
+  function renderOmniLandscape(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "why") {
+      return guideFigure(id, stacked, "纯 LLM 引擎为何在全模态场景下失灵", [
+        [
+          "纯文本只需一套单一节拍",
+          "传统 LLM 所有位置共用同一份 KV 缓存，",
+          "统一自回归批调度就能把显卡跑满。",
+          guideNode(0, 12, 92, "文本输入", "b") +
+            arr("M 95 28 H 119") +
+            guideNode(122, 12, 114, "单一 AR 循环", "") +
+            arr("M 239 28 H 263") +
+            guideNode(266, 12, 84, "文本输出", "a") +
+            guideNote(175, 72, "步长一致 · 显存均匀 · 单一批策略"),
+        ],
+        [
+          "全模态混跑三类异构任务",
+          "大模型理解、高频声学解码、扩散去噪的",
+          "步长和显存形态完全不同，没法一刀切。",
+          guideNode(0, 12, 108, "理解 30B", "b") +
+            guideNode(121, 12, 108, "高频声学", "d") +
+            guideNode(242, 12, 108, "扩散 / 声码", "a") +
+            guideNote(175, 72, "大算力长步 · 小核高频 · 跨阶段大张量"),
+        ],
+        [
+          "强塞单循环会彼此卡死",
+          "长理解拖慢短语音，全量同步制造气泡，",
+          "系统必须拆成多阶段流式流水线。",
+          guideNote(0, 16, "串行全量等待：互相拖慢", "ev-d", "start", 13) +
+            box(0, 23, 186, 13, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
+            box(190, 23, 160, 13, { fill: "var(--border)", stroke: "none", rx: 2 }) +
+            guideNote(0, 60, "多阶段异步流式：边算边出声", "ev-a", "start", 13) +
+            box(0, 67, 112, 13, { fill: "var(--ev-b)", stroke: "none", rx: 2 }) +
+            box(116, 67, 112, 13, { fill: "var(--ev-a)", stroke: "none", rx: 2 }) +
+            box(232, 67, 118, 13, { fill: "var(--ev-a)", stroke: "none", rx: 2 }),
+        ],
+      ]);
     }
-    const baseY = tag ? y + 34 : (sub2 ? y + 21 : sub1 ? y + 24 : y + h / 2 + 4);
-    inner += txt(cx, baseY, title, { size: 11.6, weight: 700, fill: "var(--text)", anchor: "middle" });
-    if (sub1) {
-      inner += txt(cx, baseY + 16, sub1, { size: 9.8, fill: "var(--text-muted)", anchor: "middle", mono: monoSub });
+    if (tab === "vllm") {
+      return guideFigure(id, stacked, "vLLM-Omni 广度生态路线", [
+        [
+          "五层配置与事件驱动控制",
+          "模型图与部署覆盖分离；事件驱动协调器",
+          "统一路由，纯文本请求可直接绕过声学段。",
+          guideNode(0, 4, 154, "模型图 + 部署覆盖", "b") +
+            arr("M 157 20 H 184") +
+            guideNode(187, 4, 163, "事件 Orchestrator", "d") +
+            guideNode(0, 50, 154, "纯文本直出", "a") +
+            guideNode(187, 50, 163, "全模态多阶段", "b") +
+            arr("M 268 38 V 48"),
+        ],
+        [
+          "四类专职引擎覆盖全工作负载",
+          "同一框架内并行演进自回归、声码器、",
+          "扩散步级混批和世界模型长会话引擎。",
+          guideNode(0, 6, 168, "AR · MRv2 转正", "b") +
+            guideNode(182, 6, 168, "Gen · 声码器", "") +
+            guideNode(0, 50, 168, "Diffusion · Step CB", "a") +
+            guideNode(182, 50, 168, "AR-Diffusion", "d"),
+        ],
+        [
+          "七种连接器与跨范式 KV 直传",
+          "单机共享内存、跨机 RDMA 全线覆盖，",
+          "AR 分页块表可直接直落扩散 KV 池。",
+          guideNode(0, 12, 96, "AR 块表", "b") +
+            arr("M 99 28 H 118") +
+            guideNode(121, 12, 114, "7 种连接器", "d") +
+            arr("M 238 28 H 257") +
+            guideNode(260, 12, 90, "DiT KV", "a") +
+            guideNote(175, 72, "当前全线 D2H2D · 直连 D2D 在路线图"),
+        ],
+        [
+          "五类硬件平台与 79 条模型线",
+          "除 CUDA 外深度支持昇腾与 ROCm，",
+          "并提供多卡序列并行及 VeRL 强化学习。",
+          guideNode(0, 6, 168, "CUDA / ROCm", "b") +
+            guideNode(182, 6, 168, "Ascend / MUSA / XPU", "d") +
+            guideNode(0, 50, 350, "79 条模型线 · SP 4.54× · VeRL-Omni", "a"),
+        ],
+      ]);
     }
-    if (sub2) {
-      inner += txt(cx, baseY + 30, sub2, { size: 9.6, fill: t.accent, anchor: "middle", mono: true });
-    }
-    return `<g class="arch-node" data-node-id="${esc(nodeId)}" tabindex="0" role="button" aria-label="${esc(title)}">${inner}</g>`;
+    return guideFigure(id, stacked, "SGLang-Omni 极致单卡密度路线", [
+      [
+        "按物理特征推导 SPG 拓扑",
+        "不把模型模块机械拆进程，而是依同步粒度",
+        "和 GPU 忙碌率决定融合还是同卡多副本。",
+        guideNode(0, 4, 152, "同步粒度 + 忙率", "d") +
+          arr("M 155 20 H 182") +
+          guideNode(185, 4, 165, "SPG 五元组拓扑", "a") +
+          guideNode(0, 50, 168, "融合消跨进程税", "a") +
+          guideNode(182, 50, 168, "同卡多副本扩吞吐", "b"),
+      ],
+      [
+        "四层放置感知零拷贝自动降级",
+        "按物理距离自动择路：同进程引用到跨机",
+        "RDMA，节点内彻底消灭主存往返拷贝。",
+        guideNode(0, 12, 76, "同进程", "a") +
+          arr("M 78 28 H 89") +
+          guideNode(91, 12, 76, "直连IPC", "a") +
+          arr("M 169 28 H 180") +
+          guideNode(182, 12, 78, "池化IPC", "b") +
+          arr("M 262 28 H 273") +
+          guideNode(275, 12, 75, "RDMA", "d") +
+          guideNote(175, 72, "CommRouter 零开关自动匹配最优路径"),
+      ],
+      [
+        "MPS 共享权重压榨单卡算力",
+        "轻量声学模型单实例 GPU 仅忙 27%，",
+        "同卡 3 副本共享只读权重把空转补满。",
+        guideNote(0, 16, "单实例 GPU 忙碌 27%", "ev-d", "start", 13) +
+          guideNote(350, 16, "空等 73%", "text-muted", "end", 13) +
+          box(0, 24, 95, 13, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
+          box(98, 24, 252, 13, { fill: "var(--border)", stroke: "none", rx: 2 }) +
+          guideNode(0, 50, 350, "同卡 3 副本 MPS+IPC · 吞吐 1.60×–2.05×", "a"),
+      ],
+      [
+        "统一全双工运行时，H200 全胜",
+        "一套 /v1/realtime 承接原生、轮次与级联，",
+        "H200 18 项单卡基准吞吐全部第一。",
+        guideNode(0, 6, 350, "Graph  →  Persistent Session  →  SPG", "b") +
+          guideNode(0, 50, 168, "H200 18/18 第一", "a") +
+          guideNode(182, 50, 168, "三类实时交互统一", "d"),
+      ],
+    ]);
   }
 
   // =========================================================================
-  // 10 Precision Blueprints
+  // 2. causal-specimen (Ch 00B) — FIX P0-2 (AuT 16kHz/1280:1 vs RVQ 24kHz/1920:1)
   // =========================================================================
-  const BLUEPRINTS = {};
-
-  // 1. omni-landscape
-  BLUEPRINTS["omni-landscape"] = {
-    title: "图 0-1 · 2026 全模态推理系统五层全景与 vLLM-Omni × SGLang-Omni 坐标蓝图",
-    badge: "全景蓝图 · Ch 00",
-    nodes: [
-      {
-        id: "v-proto",
-        tag: "L0 · vLLM-Omni",
-        title: "vLLM-Omni 入口与 RL/具身协议",
-        meta: "OpenAI HTTP / /v1/duplex / OpenPI / VeRL-Omni",
-        desc: "以 <code>AsyncOmni</code> 统一承接离线 Python、OpenAI HTTP/SSE、实验性 <code>/v1/duplex</code>、OpenPI msgpack WS 与 <b>VeRL-Omni</b> RL Rollout（Collective RPC、Diffusion LoRA 热插拔、Level-1 Sleep/Wake、原地 logprob 切换）。",
-      },
-      {
-        id: "s-proto",
-        tag: "L0 · SGLang-Omni",
-        title: "SGLang-Omni 实时交互统一入口",
-        meta: "/v1/realtime · Graph + Persistent Session",
-        desc: "在 SPG 之上构建 <code>Graph → Persistent Session → SPG</code>，以单一 <code>/v1/realtime</code> 承载 Native（MiniCPM-o 4.5）、Turn-Based（Qwen3-Omni+VAD）与 Cascaded 三类交互，配 <code>response_id</code> 穿透取消与 3 级播放感知提交。",
-      },
-      {
-        id: "v-ctrl",
-        tag: "L1 · vLLM-Omni",
-        title: "5 层配置解析 + 事件驱动 Orchestrator",
-        meta: "resolve_omni_config() · PR #8675 · StagePool",
-        desc: "2026-12 废除 <code>stage_args</code>，收敛为 5 层 <code>resolve_omni_config()</code>；默认事件驱动 <code>Orchestrator</code> 管理 modality-set 完成与纯文本 Shortcut；<code>StagePool</code> 水平扩容无共享 collective 的独立副本。",
-      },
-      {
-        id: "s-ctrl",
-        tag: "L1 · SGLang-Omni",
-        title: "SPG 五元组 + Coordinator + 5 类 Scheduler",
-        meta: "T=(G, π, r, q, μ) · 1 GiB 整流驱逐",
-        desc: "由同步粒度 × 瓶颈资源 × 状态规模推导拓扑五元组；<code>Coordinator</code> 固化请求副本绑定 <code>β_a</code> 与 1 GiB 流积压整流驱逐；纯 IO 壳 <code>Stage</code> 透明驱动 5 类后台 Scheduler（含 <code>UMMController</code>）。",
-      },
-      {
-        id: "v-exec",
-        tag: "L2 · vLLM-Omni",
-        title: "4 类执行引擎（MRv2 转正 + Diffusion CB/MixFusion）",
-        meta: "AR / Gen / Diffusion / AR-Diffusion",
-        desc: "MRv2 全面转正并移除 V1 Runner；Diffusion 支持 7 步 Tick <code>StepScheduler</code>（512² C=1→8 提 <b>1.98×</b>）与 <b>MixFusion</b> GCD 混合分辨率切块（H200 单步 <b>-13.7%</b>）；AR-Diffusion 承载世界模型长会话 KV。",
-      },
-      {
-        id: "s-exec",
-        tag: "L2 · SGLang-Omni",
-        title: "FeedbackAR 融合 + Dual AR 单图 + 同卡 MPS 副本",
-        meta: "S2 Pro 55.6→126 tok/s · 3 副本 1.60×–2.05×",
-        desc: "<code>FeedbackARModelRunner</code> 合并 Talker+MTP 消除逐拍跨进程同步；PR #153 将 Slow+Sampling+Fast 9 步纳入单 CUDA Graph；同卡 <code>--mps on --weight-share on</code> 回收 Qwen3-TTS <b>27% GPU-busy</b> 空闲算力。",
-      },
-      {
-        id: "v-data",
-        tag: "L3 · vLLM-Omni",
-        title: "7 种 OmniConnector (D2H2D) + AR→DiT Paged KV",
-        meta: "SHM / Mooncake / Mori / NIXL / Yuanrong",
-        desc: "<code>OmniRunnerDataPlane</code> 统一承载 4 类张量载荷，7 种后端当前均为 D2H2D（直连 D2D 在路线图）；率先工程化跨范式 <code>AR → DiT</code> Paged KV 传输直落 Scheduler 托管的 Diffusion Paged KV（HunyuanImage-3.0）。",
-      },
-      {
-        id: "s-data",
-        tag: "L3 · SGLang-Omni",
-        title: "4 层放置感知零拷贝通信平面",
-        meta: "LOCAL → Direct IPC → 64KiB Pooled → Mooncake P2P",
-        desc: "<code>CommRouter</code> 零开关自动路由：同进程对象引用 → 同卡 Direct CUDA IPC → 同机 64 KiB 连续槽 <code>CudaIpcRelay</code>（<code>stranded_slots</code> 防 GPU UAF + 分页 KV 直传）/ <code><=16 KiB</code> 批包 → 跨机无 etcd <code>P2PHANDSHAKE</code> RDMA。",
-      },
-      {
-        id: "v-hw",
-        tag: "L4 · vLLM-Omni",
-        title: "5 硬件平台 + 4 模 Sequence Parallel + 79 模型线",
-        meta: "CUDA / ROCm / MUSA / Ascend / XPU",
-        desc: "覆盖 6 大工作负载族 <b>79 条模型线</b>；SP 涵盖 Ulysses/UAA/Ring/USP/2D AllGather-KV，含 CUDA 零 SM Copy-Engine 与 Ascend Triton-Ascend/NPUSHMEM/非对称 HCCL 侧流重叠（最高提速 <b>4.54×</b>）。",
-      },
-      {
-        id: "s-hw",
-        tag: "L4 · SGLang-Omni",
-        title: "NVIDIA H200 极致单卡密度（18/18 基准第一）",
-        meta: "1×H200 默认单实例 · 9/10 TTS p95 TTFA 最低",
-        desc: "以 NVIDIA CUDA + MPS/IPC 为绝对重心，单卡 H200 18 模型套件实现 <b>18/18</b> 吞吐第一（MiniCPM-o 4.5 <b>6.41×</b>、MOSS-TTS <b>3.68×</b>、Higgs Audio v3 <b>3.26×</b>）；暂未铺开国产 NPU 与大型 DiT SP。",
-      },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 520, this.title);
-      // Column headers (zero overlap with cards)
-      s += pill(118, 12, 344, 24, "vLLM-Omni（广度 · Diffusion · 多硬件 · VeRL）", { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", color: "var(--ev-b)", size: 10.2, mono: false });
-      s += pill(468, 13, 30, 22, "VS", { fill: "var(--bg-elev)", stroke: "var(--border)", color: "var(--text-muted)", size: 9.5, mono: true });
-      s += pill(504, 12, 440, 24, "SGLang-Omni（极致单卡密度 · SPG · 零拷贝 · 全双工）", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", size: 10.2, mono: false });
-
-      // Central spine divider in clean gutter (x=483 between 466 and 500)
-      s += line(483, 44, 483, 504, { stroke: "var(--border)", sw: 1.2, dash: "4 4" });
-
-      const layers = [
-        { y: 46, lbl: "L0 协议交互", tone: "c" },
-        { y: 138, lbl: "L1 控制拓扑", tone: "b" },
-        { y: 230, lbl: "L2 执行优化", tone: "a" },
-        { y: 322, lbl: "L3 数据平面", tone: "d" },
-        { y: 414, lbl: "L4 硬件并行", tone: "n" },
-      ];
-      layers.forEach((L) => {
-        s += box(16, L.y, 92, 78, { fill: "var(--bg-elev)", stroke: "var(--border)", rx: 7 });
-        s += txt(62, L.y + 36, L.lbl.split(" ")[0], { size: 12, weight: 700, fill: L.tone === "n" ? "var(--text)" : `var(--ev-${L.tone})`, anchor: "middle", mono: true });
-        s += txt(62, L.y + 54, L.lbl.split(" ")[1], { size: 10.5, weight: 600, fill: "var(--text-muted)", anchor: "middle" });
-      });
-
-      // Left column (vLLM-Omni): x=118..466 (w=348)
-      s += nodeCard("v-proto", 118, 46, 348, 78, { tone: "c", title: "AsyncOmni · HTTP / Duplex / OpenPI / VeRL-Omni", sub1: "统一归一化入口 · Session 分权控制 · RL Rollout", sub2: "Level-1 Sleep/Wake · LoRA 热插拔 · 原地 logprob" });
-      s += nodeCard("v-ctrl", 118, 138, 348, 78, { tone: "b", title: "5 层 resolve_omni_config() · 事件驱动 Orchestrator", sub1: "PipelineConfig + DeployConfig 彻底废除 stage_args", sub2: "StagePool 独立副本 · 纯文本 Shortcut · PR #8675" });
-      s += nodeCard("v-exec", 118, 230, 348, 78, { tone: "a", title: "4 类引擎（MRv2 转正）· Step CB · MixFusion", sub1: "AR / Gen / Diffusion / AR-Diffusion 世界模型", sub2: "Step CB 1.98× · MixFusion H200 -13.7% · 30.11dB" });
-      s += nodeCard("v-data", 118, 322, 348, 78, { tone: "d", title: "7 种 OmniConnectorBase + AR→DiT Paged KV", sub1: "SHM / Mooncake / Mori / NIXL / Yuanrong", sub2: "当前 D2H2D (D2D 路线图) · 直落 Diffusion Paged KV" });
-      s += nodeCard("v-hw", 118, 414, 348, 78, { tone: "n", title: "5 硬件 OmniPlatform · 4 模 SP · 79 条模型线", sub1: "CUDA / ROCm / MUSA / Ascend NPU / Intel XPU", sub2: "CUDA 零 SM CE · Ascend 侧流 HCCL · 最高 4.54×" });
-
-      // Right column (SGLang-Omni): x=500..944 (w=444)
-      s += nodeCard("s-proto", 500, 46, 444, 78, { tone: "c", title: "/v1/realtime · Graph → Persistent Session → SPG", sub1: "统一 Native / Turn-Based / Cascaded · 异步慢思考旁路", sub2: "response_id 穿透打断 · ForcedAligner 3 级提交 · drop-oldest" });
-      s += nodeCard("s-ctrl", 500, 138, 444, 78, { tone: "b", title: "SPG 五元组 T=(G, π, r, q, μ) · Coordinator · 5 Scheduler", sub1: "同步粒度 × 瓶颈资源 × 状态规模 · 归纳证明语义等价", sub2: "Stage 纯 IO 壳 · 1 GiB 整流驱逐 · UMMController" });
-      s += nodeCard("s-exec", 500, 230, 444, 78, { tone: "a", title: "FeedbackAR 融合 · Dual AR 单图 · 同卡 MPS+IPC 共享", sub1: "Slow+Sample+Fast 9 步单 CUDA Graph · DFlash/EAGLE3", sub2: "S2 Pro 55.6→126 tok/s · Qwen3-TTS 27% busy → 3 副本 1.60×" });
-      s += nodeCard("s-data", 500, 322, 444, 78, { tone: "d", title: "CommRouter 4 层放置感知零拷贝数据面", sub1: "LOCAL_OBJECT → Direct IPC → 64KiB Pooled → Mooncake P2P", sub2: "stranded_slots 防 GPU UAF · <=16KiB 批包 · KV 直传" });
-      s += nodeCard("s-hw", 500, 414, 444, 78, { tone: "n", title: "NVIDIA CUDA/H200 深度压榨（18/18 吞吐全胜）", sub1: "1×H200 单实例默认配置 · 9/10 TTS p95 TTFA 最低", sub2: "CosyVoice3 3 副本 2.05× · MiniCPM-o 4.5 6.41×" });
-
-      // Vertical flow arrows on both sides
-      [124, 216, 308, 400].forEach((y) => {
-        s += line(292, y, 292, y + 14, { stroke: "var(--ev-b)", sw: 1.5, arrow: `${id}-arr-b` });
-        s += line(722, y, 722, y + 14, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-      });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 2. causal-specimen
-  BLUEPRINTS["causal-specimen"] = {
-    title: "图 0B-1 · 统一单请求解剖标本（Specimen A：Qwen3-Omni 流式语音 × Specimen B：HunyuanImage-3.0 跨范式生成）",
-    badge: "解剖标本 · Ch 00B",
-    nodes: [
-      { id: "a1", tag: "Specimen A · 入口", title: "多模态预处理与编码器", meta: "AuT 650M (12.5 Hz) + SigLIP2 540M", desc: "音频 24 kHz 波形经 <b>1920:1</b> 压为 12.5 Hz 帧序列（5 s → 63 帧）；多 API Worker 下 Stage-0 切换为上游 <code>processor-only cache</code> 防跨副本 SHM 失配。" },
-      { id: "a2", tag: "Specimen A · Stage 0", title: "Thinker 主干理解（30B-A3B MoE）", meta: "Paged KV + Radix / Prefix Cache", desc: "自回归输出离散文本流（直达客户端）+ 仅音视频输入位置中间层 hidden states；纯文本请求可触发 Orchestrator <b>Shortcut</b> 跳过后续两阶段（E2EL < 1 s）。" },
-      { id: "a3", tag: "Specimen A · 数据面", title: "跨阶段增量传输对比", meta: "vLLM D2H2D vs SGLang CUDA IPC", desc: "vLLM-Omni Chunk 0 后每步仅发单行 <code>embed.decode</code>（O(1)），经 D2H2D SHM/RDMA；SGLang-Omni 经同卡 Direct CUDA IPC 或 64 KiB Pooled <code>CudaIpcRelay</code> 零中转直传。" },
-      { id: "a4", tag: "Specimen A · Stage 1", title: "Talker + 5L MTP Code Predictor", meta: "3B-A0.3B MoE · 4→25 帧 · 41 µs 间隙", desc: "接收 <code>text_projection + hidden_projection</code> 双路锚点；首块 <code>initial_codec_chunk_frames=4</code>（或 ramp <code>[1,2,4,8,16,25]</code>），稳态 25 帧 + 25 左上下文；<code>Async Output</code> 将步间气泡由 <b>2.8 ms → 41 µs</b>。" },
-      { id: "a5", tag: "Specimen A · Stage 2", title: "Code2Wav 声码器流式输出", meta: "200M ConvNet · 24 kHz PCM", desc: "批量 pad 解码并裁剪左上下文输出 24 kHz PCM；VRAM 仅占 <b>0.06</b>，可与 Talker 同卡共享（SGLang 用 priority CUDA stream）；3×GPU <code>c=1</code> TTFP 低至 <b>121 ms</b>、RTF <b>0.13</b>。" },
-      { id: "b1", tag: "Specimen B · Stage 0", title: "AR Understanding / Prompt 编码", meta: "HunyuanImage-3.0 AR Stage", desc: "以自回归 LLM 完成图文理解与语义条件编码，将上下文状态写入自身 Paged KV 块表，而非退化为有损纯文本转述。" },
-      { id: "b2", tag: "Specimen B · 跨范式 KV", title: "Omni KV Transfer Manager", meta: "AR Block Table → 专用 KV Key", desc: "从 AR 阶段块表直接抽取 Paged KV blocks，经 <code>OmniConnectorBase</code> 按专用 KV Key 发布，彻底打通 AR 与 Diffusion 两种异构范式。" },
-      { id: "b3", tag: "Specimen B · 调度层", title: "Diffusion StepScheduler + MixFusion", meta: "7-Step Tick · [10, 1024, D] GCD", desc: "直接把跨阶段 KV 落入 Scheduler 托管的 <b>Diffusion Paged KV</b>；对 Qwen-Image 多分辨率请求按 GCD 切块（<code>chunk_size>=256, chunks<=128</code>）消除 20% 填充浪费。" },
-      { id: "b4", tag: "Specimen B · 去噪主干", title: "DiT 去噪前向 + 4 模 Sequence Parallel", meta: "Ulysses / Ring / USP / AllGather-KV", desc: "高分辨率图像/视频经非侵入 <code>_sp_plan</code> 切分序列，在 CUDA 上启用零 SM Copy-Engine 重叠或在 Ascend NPU 上启用侧流 HCCL 重叠（4×H100 1536² 提速 <b>2.87×–4.54×</b>）。" },
-      { id: "b5", tag: "Specimen B · 输出泵", title: "VAE 解码 + mp 两阶段异步 D2H/SHM", meta: "COMPUTE_DONE → OUTPUT_READY", desc: "独立 <code>d2h_stream</code> + <code>AsyncOutputThread</code> 在 GPU 前向完成即发 <code>COMPUTE_DONE</code> 启动下个请求，异步将 <code>>=1 MB</code> 张量写入 <code>/dev/shm</code>（768² QPS <b>+1.95%</b>）。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 520, this.title);
-      // Track A
-      s += band(16, 16, 928, 236, "Specimen A · Qwen3-Omni 全模态语音流式请求（Audio/Video In → Text + 24 kHz PCM Stream Out）", "a");
-      s += nodeCard("a1", 30, 52, 158, 96, { tone: "n", tag: "INPUT", title: "AuT + SigLIP2", sub1: "24kHz → 12.5Hz", sub2: "1920:1 · 63 帧/5s" });
-      s += nodeCard("a2", 214, 52, 166, 96, { tone: "b", tag: "STAGE 0", title: "Thinker 30B-A3B", sub1: "MoE · Prefix Cache", sub2: "文本流 + 音视频 Hidden" });
-      s += nodeCard("a3", 406, 52, 152, 96, { tone: "d", tag: "DATA PLANE", title: "增量张量交接", sub1: "O(1) embed.decode", sub2: "D2H2D / CUDA IPC" });
-      s += nodeCard("a4", 584, 52, 174, 96, { tone: "c", tag: "STAGE 1", title: "Talker + 5L MTP", sub1: "3B-A0.3B · RVQ 码本", sub2: "4→25 帧 · 41 µs 间隙" });
-      s += nodeCard("a5", 784, 52, 146, 96, { tone: "a", tag: "STAGE 2", title: "Code2Wav 200M", sub1: "Causal ConvNet", sub2: "TTFP 121ms · RTF 0.13" });
-
-      [[188, 214], [380, 406], [558, 584], [758, 784]].forEach(([x1, x2]) => {
-        s += line(x1, 100, x2, 100, { stroke: "var(--ev-a)", sw: 1.6, arrow: `${id}-arr-a` });
-      });
-
-      // Specimen A latency/shortcut strip
-      s += box(30, 168, 900, 68, { fill: "var(--bg-panel)", stroke: "var(--border-soft)", rx: 7 });
-      s += pill(44, 179, 106, 20, "纯文本 Shortcut", { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", color: "var(--ev-b)", size: 9.5, mono: false });
-      s += txt(162, 193, "仅需文本时 Thinker 直出客户端，绕过 Stage 1/2（零槽位与连接器开销，Table 4 E2EL < 1 s）", { size: 10.6, fill: "var(--text-muted)" });
-      s += pill(44, 206, 106, 20, "流式异步叠加", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", size: 9.5, mono: false });
-      s += txt(162, 220, "Async Chunk + Async Output 消除全量屏障与 2.8 ms 同步气泡；c=64 TTFP 5884 → 631 ms (-89.3%)，吞吐 5.42×", { size: 10.6, fill: "var(--text-muted)" });
-
-      // Track B
-      s += band(16, 268, 928, 236, "Specimen B · HunyuanImage-3.0 / Qwen-Image 跨范式 AR → DiT 图像生成请求", "b");
-      s += nodeCard("b1", 30, 304, 158, 96, { tone: "b", tag: "AR STAGE", title: "AR Prompt 理解", sub1: "HunyuanImage-3.0", sub2: "写入 AR Block Table" });
-      s += nodeCard("b2", 214, 304, 166, 96, { tone: "d", tag: "KV TRANSFER", title: "Omni KV Manager", sub1: "按块表提取 Paged KV", sub2: "专用 KV Key 发布" });
-      s += nodeCard("b3", 406, 304, 164, 96, { tone: "c", tag: "SCHEDULER", title: "StepCB / MixFusion", sub1: "Diffusion Paged KV", sub2: "GCD [10,1024,D] -20%" });
-      s += nodeCard("b4", 596, 304, 162, 96, { tone: "a", tag: "DIT + SP", title: "DiT 去噪 × 4 模 SP", sub1: "Ulysses / Ring / USP", sub2: "CE 0-SM / HCCL 侧流" });
-      s += nodeCard("b5", 784, 304, 146, 96, { tone: "n", tag: "ASYNC D2H", title: "VAE + Async Pump", sub1: "d2h_stream / SHM", sub2: "768² QPS +1.95%" });
-
-      [[188, 214], [380, 406], [570, 596], [758, 784]].forEach(([x1, x2]) => {
-        s += line(x1, 352, x2, 352, { stroke: "var(--ev-b)", sw: 1.6, arrow: `${id}-arr-b` });
-      });
-
-      s += box(30, 420, 900, 68, { fill: "var(--bg-panel)", stroke: "var(--border-soft)", rx: 7 });
-      s += pill(44, 431, 106, 20, "不变量边界", { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", color: "var(--ev-c)", size: 9.5, mono: false });
-      s += txt(162, 445, "DiffusionSchedulerOutput 为策略层与执行层唯一契约；StepRequestState 严禁挂共享 Pipeline 防跨请求污染", { size: 10.6, fill: "var(--text-muted)" });
-      s += pill(44, 458, 106, 20, "互斥与取舍", { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", color: "var(--ev-d)", size: 9.5, mono: false });
-      s += txt(162, 472, "延迟优先选 SP + Cache-DiT（4×H100 1536² 4.54×）；吞吐优先选 Step CB (1.98×) / MixFusion（当前与 SP/Paged KV 互斥）", { size: 10.6, fill: "var(--text-muted)" });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 3. codec-dual-ar
-  BLUEPRINTS["codec-dual-ar"] = {
-    title: "图 01-1 · VQ/RVQ 1920:1 压缩 + Fish Audio S2 Pro（Dual AR）vs Qwen3-Omni（Thinker-Talker）解剖",
-    badge: "模型机理 · Ch 01",
-    nodes: [
-      { id: "pcm", tag: "RVQ · 时域压缩", title: "24 kHz PCM → 12.5 Hz 帧网格（1920:1）", meta: "80 ms/帧 · 5 s = 120,000 → 63 帧", desc: "EnCodec 类语音编解码器以 1920:1 压缩率把连续波形离散为 12.5 Hz 帧序列；第 0 层 RVQ 承载语义与主韵律，残差层 1..D-1 逐级补全音色、气息与声学细节。" },
-      { id: "inflate", tag: "RVQ · 瓶颈来源", title: "3.6× 音文 Token 膨胀 → 合成主导延迟", meta: "音频 545.4 vs 文本 150.9 tok (Qwen2.5-Omni)", desc: "2026-02 原始论文视频基准实测：音频 token 均值约为文本的 <b>3.6×</b>，直接导致 Talker 阶段占据端到端延迟的 <b>>70%–80%</b>，倒逼系统优先优化合成阶段与异步分块。" },
-      { id: "s2-slow", tag: "Dual AR · Slow AR", title: "Fish Audio S2 Pro — Slow AR (Qwen3-4B)", meta: "36L Dense · d=2560 · Paged KV + RadixAttention", desc: "纯 TTS（~5B）架构主干：沿时间轴每帧前向 1 步，输出 Layer 0 semantic token 与 hidden state；完整复用 SGLang Continuous Batching、Paged KV 与 RadixAttention。" },
-      { id: "s2-fast", tag: "Dual AR · Fast AR", title: "FishQwen3AudioDecoder（帧内 9 步串行嵌套）", meta: "4L ~400M · Static KV 恒长 11 · 每帧 .zero_()", desc: "以 <code>[hidden_proj, semantic_emb]</code> 2 位置为前缀，沿 codebook 深度固定自回归 9 步（总长恒为 <b>11</b>），与 Slow AR 共用单 decode 循环；MCF 将 11 向量逐元素相加送入 t+1 步，后接 EVA-GAN（~48 ms/帧）。" },
-      { id: "s2-graph", tag: "Dual AR · PR #153", title: "统一单 CUDA Graph（Slow + Sampling + Fast）", meta: "55.6 → 88 (1.58×) → 126 tok/s (2.27×)", desc: "Deferred Graph Capture + Pre-allocated Persistent Buffers + Greedy <code>argmax</code> 消除图外 9 步 eager 开销与 Host-Device 同步；S2 Pro Speech Codec Backbone 稳态吞吐跃升至 <b>126 tok/s</b>（不含 Vocoder）。" },
-      { id: "q-think", tag: "Thinker-Talker · S0", title: "Qwen3-Omni Thinker（全模态理解主干）", meta: "30B-A3B MoE · d=2048 · Paged + RadixCache", desc: "消费连续编码表示（AuT 650M + SigLIP2 540M），自回归吐文本；源码口径提示：维护者指南内存在 28L vs 48L（取 L24 hidden）与 16 vs 8 RVQ 口径差异，部署以目标 <code>config.json</code> 为准。" },
-      { id: "q-bridge", tag: "双路锚点投影", title: "ResizeMLP 双路信息流（text + hidden）", meta: "text_projection + hidden_projection", desc: "只传文本丢副语言韵律，只传连续 hidden 易致字音偏移；因此以离散 text token 作语义锚点，同时仅在音视频输入位注入 Thinker 中间层 hidden states，兼顾稳定与外部 RAG/安全审核。" },
-      { id: "q-talk", tag: "Thinker-Talker · S1/2", title: "Talker + 5L MTP + Code2Wav（独立异步循环）", meta: "3B-A0.3B · 独立 Paged KV · 200M ConvNet", desc: "Talker 为带独立 Paged KV 与批调度的完整服务实体（连续投影输入无法直接用 token-ID RadixCache）；5L MTP（~80M）用 Static KV 补全残差码本；Code2Wav（200M）与 LLM 算力/访存互补可同卡 MPS。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 520, this.title);
-      // Top RVQ band
-      s += band(16, 14, 928, 128, "第一性原理 · VQ / RVQ 1920:1 帧率压缩与语义-声学层间不对称性", "d");
-      s += nodeCard("pcm", 30, 44, 466, 84, { tone: "d", tag: "1920:1 COMPRESSION", title: "24 kHz 连续波形 (5 s = 120,000 点) → 12.5 Hz (63 帧 × RVQ)", sub1: "Layer 0：核心语义与韵律锚点（重上下文） | Layers 1..D-1：音色/气息残差（重局部）", sub2: "催生「大主干 AR 管时间轴 + 小网络帧内补码本」两类核心模型架构" });
-      s += line(496, 86, 524, 86, { stroke: "var(--ev-d)", sw: 1.6, arrow: `${id}-arr-d` });
-      s += nodeCard("inflate", 528, 44, 402, 84, { tone: "r", tag: "SYSTEM BOTTLENECK", title: "音频 Token 相对文本膨胀 ~3.6× → 合成主导尾延迟", sub1: "Qwen2.5-Omni 视频实测：音频均值 545.4 vs 文本 150.9 tok", sub2: "Talker 占总延迟 >70%–80% → 必须差异化调度、异步分块与局部扩容" });
-
-      // Bottom Left: Dual AR
-      s += band(16, 158, 456, 346, "范式 A · Fish Audio S2 Pro（Dual AR · 单循环串行嵌套 · ~5B 纯 TTS）", "a");
-      s += nodeCard("s2-slow", 32, 190, 424, 76, { tone: "b", tag: "SLOW AR", title: "S2ProSGLangTextModel (Qwen3-4B 36L, d=2560)", sub1: "每帧 1 步输出 Layer 0 semantic token + hidden state", sub2: "Paged KV + Continuous Batching + RadixAttention" });
-      s += line(244, 266, 244, 290, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-      s += txt(256, 282, "[hidden_proj, semantic_emb] 前缀长 2", { size: 9.8, fill: "var(--ev-a)", mono: true });
-      s += nodeCard("s2-fast", 32, 292, 424, 86, { tone: "a", tag: "FAST AR (嵌套)", title: "FishQwen3AudioDecoder (4L ~400M) + MCF + EVA-GAN", sub1: "沿 codebook 深度固定自回归 9 步 → 11 向量逐元素相加", sub2: "Static KV 恒长 11 (每帧 .zero_()) · EVA-GAN ~48ms/帧" });
-      s += line(244, 378, 244, 402, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-      s += nodeCard("s2-graph", 32, 404, 424, 84, { tone: "c", tag: "PR #153 单图优化", title: "统一单 CUDA Graph（Slow + Greedy + Fast 9 步）", sub1: "Deferred Capture + 固定地址 Persistent Buffers + 零 H2D 同步", sub2: "Backbone 稳态吞吐：55.6 → 88 (1.58×) → 126 tok/s (2.27×)" });
-
-      // Bottom Right: Thinker-Talker
-      s += band(488, 158, 456, 346, "范式 B · Qwen3-Omni（Thinker-Talker · 双循环异步流水 · 全模态）", "b");
-      s += nodeCard("q-think", 504, 190, 424, 76, { tone: "b", tag: "STAGE 0 · THINKER", title: "Thinker (30B-A3B MoE, d=2048) + AuT/SigLIP2", sub1: "全模态理解输出流式文本 + 音视频位中间层 Hidden", sub2: "Paged KV + RadixCache（注意 28L/48L、8/16 RVQ 口径）" });
-      s += line(716, 266, 716, 290, { stroke: "var(--ev-b)", sw: 1.5, arrow: `${id}-arr-b` });
-      s += nodeCard("q-bridge", 504, 292, 424, 74, { tone: "d", tag: "DUAL PROJECTION", title: "双路 ResizeMLP：text_projection + hidden_projection", sub1: "离散文本 token 防字音漂移 · 连续 hidden 保韵律情感", sub2: "Decode 经 trailing_text_hidden + 码本嵌入逐元素相加" });
-      s += line(716, 366, 716, 390, { stroke: "var(--ev-b)", sw: 1.5, arrow: `${id}-arr-b` });
-      s += nodeCard("q-talk", 504, 392, 424, 96, { tone: "c", tag: "STAGE 1+2 · 异步", title: "Talker (3B-A0.3B) + 5L MTP (~80M) → Code2Wav (200M)", sub1: "独立 Paged KV (难用 token-ID Radix) + 帧内 Static KV", sub2: "设计铁律：4 项能力可统一 · 2 条底层边界必须差异化" });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 4. vllm-runtime-5layer
-  BLUEPRINTS["vllm-runtime-5layer"] = {
-    title: "图 02-1 · vLLM-Omni 5 层 resolve_omni_config() + 事件驱动 Orchestrator + 4 类引擎架构图",
-    badge: "vLLM 运行时 · Ch 02",
-    nodes: [
-      { id: "c1", tag: "Config L1", title: "Authoring Inputs（PipelineConfig + DeployConfig）", meta: "彻底废除历史 stage_args YAML", desc: "<code>PipelineConfig</code> 是唯一拓扑真相源（逻辑 Stage、执行类型、有向依赖边）；<code>DeployConfig</code> 仅做部署期覆盖（设备放置、<code>num_replicas</code>、Connector、采样默认值），严禁篡改模型图。" },
-      { id: "c2", tag: "Config L2", title: "Resolution Boundary（resolve_omni_config）", meta: "StageConfigFactory + VllmOmniConfig", desc: "合并 CLI/Python 覆盖（per-stage 覆盖优先于全局值），产出强类型配置树：<code>VllmOmniARStageConfig</code>、<code>VllmOmniGenerationStageConfig</code>、<code>VllmOmniDiffusionStageConfig</code>。" },
-      { id: "c3", tag: "Config L3", title: "Startup Hand-off（OmniConfigResolution）", meta: "不可变交接信封", desc: "确保 <code>pipeline_config</code> 与类型化 <code>stage_configs</code> 的拓扑严格一致，作为控制面与启动器的单一不可变契约。" },
-      { id: "c4", tag: "Config L4", title: "Runtime Launch Planning（StageRuntime）", meta: "ReplicaInitPlan · 设备锁 · 失败回滚", desc: "将逻辑配置展开为运行时私有 <code>ReplicaInitPlan</code>，集中处理 GPU/NPU 设备锁、环境变量叠加与部分副本启动失败时的统一回滚。" },
-      { id: "c5", tag: "Config L5", title: "Engine Materialization（进程内本地物化）", meta: "VllmConfig / OmniDiffusionConfig", desc: "只在拥有该引擎的物理进程内本地物化底层配置对象，保证控制面跨进程配置传递 100% transport-safe。" },
-      { id: "entry", tag: "Entrypoints", title: "AsyncOmni 与多协议入口层", meta: "Offline / HTTP / Duplex / OpenPI", desc: "执行参数单次归一化、输出解复用、<code>pause/resume</code> 与 <code>sleep/wake</code>；多 API Worker (<code>--api-server-count > 1</code>) 在多 Stage-0 副本时自动切上游 <code>processor-only cache</code>。" },
-      { id: "orch", tag: "Control Plane", title: "默认事件驱动 Orchestrator（PR #8675）", meta: "ORCH-INV-001/002/100", desc: "垄断跨 Stage 路由与请求状态机（<code>VLLM_OMNI_EVENT_DRIVEN_ORCH=0</code> 可回退 1 ms 轮询）；维护 <code>final-output stage set</code> 模态集合完成、纯文本 Shortcut、<code>_prewarm_async_chunk_stages</code> 与 <code>asyncio.shield</code> 取消。" },
-      { id: "sess", tag: "Session Layer", title: "Session-Oriented Control + VeRL-Omni RL", meta: "Engine KV vs Typed Session-State", desc: "支持 Full-Duplex（<code>open/update/signal/close</code>）与 Video/OpenPI（<code>start/interaction/stop</code>）；以 Epoch/Turn Fences 隔离旧轮次；面向 RL 暴露 Collective RPC、LoRA 热插拔与原地 logprob 重初始化。" },
-      { id: "eng-ar", tag: "Engine 1 & 2", title: "AR Worker & Generation Worker（MRv2 转正）", meta: "历史 V1 Runner 已移除", desc: "MRv2 将状态常驻设备端，支持 FULL CUDA Graph、<code>OmniAsyncOutput</code> + <code>NativeOutputWorker</code> 异步 D2H、<code>WAITING_FOR_CHUNK</code> 与 <code>reserved_blocks</code> 预留；Generation Worker 专职声码器等非自回归张量重建。" },
-      { id: "eng-diff", tag: "Engine 3 & 4", title: "Diffusion Engine & AR–Diffusion Backend", meta: "Diffusion Paged KV · DreamZero", desc: "Diffusion 引擎支持 Request/Step CB、MixFusion、4 模 SP 与 Scheduler 托管的 Diffusion Paged KV；AR–Diffusion 在单实例内建 runner-local <code>vLLM block manager</code> 跨分块持久化长时世界模型会话 KV。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 520, this.title);
-      // 5-Layer config band
-      s += band(16, 14, 928, 114, "5 层单向强类型配置解析流水线（2026-12 最新基线 · 彻底废除 stage_args）", "b");
-      const cfgs = [
-        ["c1", 28, "L1 Authoring", "Pipeline + Deploy", "拓扑与部署解耦"],
-        ["c2", 214, "L2 Resolution", "resolve_omni_config", "强类型配置树"],
-        ["c3", 400, "L3 Hand-off", "OmniConfigResolution", "不可变拓扑信封"],
-        ["c4", 586, "L4 Launch Plan", "StageRuntime", "ReplicaInitPlan"],
-        ["c5", 772, "L5 Materialize", "进程内本地物化", "Vllm/DiffConfig"],
-      ];
-      cfgs.forEach(([nid, x, tag, title, sub], idx) => {
-        s += nodeCard(nid, x, 44, 160, 72, { tone: idx === 1 ? "b" : "n", tag, title, sub1: sub, monoSub: idx === 1 || idx === 3 });
-        if (idx < 4) s += line(x + 160, 80, x + 186, 80, { stroke: "var(--ev-b)", sw: 1.5, arrow: `${id}-arr-b` });
-      });
-
-      // Middle Control Plane
-      s += band(16, 144, 928, 174, "控制面 Control Plane（严格不变量 ORCH-INV-001/002/100 · 绝不触碰 Stage 内 token 调度与大张量字节）", "c");
-      s += nodeCard("entry", 30, 176, 232, 126, { tone: "n", tag: "ENTRYPOINTS", title: "AsyncOmni 统一入口", sub1: "HTTP / Duplex / OpenPI WS", sub2: "Stage-0 processor-only cache" });
-      s += nodeCard("orch", 290, 176, 372, 126, { tone: "c", tag: "PR #8675 DEFAULT", title: "AsyncOmniEngine + 事件驱动 Orchestrator", sub1: "modality-set completion · 纯文本 Shortcut · prewarm", sub2: "asyncio.shield 有界取消 · EngineDeadError 单副本驱逐" });
-      s += nodeCard("sess", 690, 176, 240, 126, { tone: "d", tag: "SESSION + RL", title: "Session 控制 & VeRL-Omni", sub1: "Engine KV vs Typed Session-State", sub2: "Epoch/Turn Fences · Level-1 Sleep" });
-
-      s += line(262, 239, 290, 239, { stroke: "var(--ev-c)", sw: 1.6, arrow: `${id}-arr-c` });
-      s += line(662, 239, 690, 239, { stroke: "var(--ev-d)", sw: 1.5, dash: "4 3", arrow: `${id}-arr-d`, arrowStart: `${id}-arr-d` });
-      s += path(`M 480 128 V 176`, { stroke: "var(--ev-b)", sw: 1.4, dash: "4 3", arrow: `${id}-arr-b` });
-
-      // Bottom Execution Plane
-      s += band(16, 334, 928, 170, "执行面 Execution Plane（4 类异构执行引擎 · MRv2 全面转正且 V1 Runner 已移除）", "a");
-      s += nodeCard("eng-ar", 30, 368, 438, 120, { tone: "a", tag: "ENGINE 1 & 2 · MRv2", title: "Autoregressive Worker & Generation Worker", sub1: "OmniARScheduler / OmniGenerationScheduler · WAITING_FOR_CHUNK", sub2: "FULL CUDA Graph · OmniAsyncOutput + NativeOutputWorker · reserved_blocks" });
-      s += nodeCard("eng-diff", 492, 368, 438, 120, { tone: "b", tag: "ENGINE 3 & 4 · DIT / WORLD", title: "Diffusion Engine & AR–Diffusion Backend", sub1: "Request/StepScheduler · MixFusion · 4 模 SP · Diffusion Paged KV", sub2: "AR-Diffusion 单实例 runner-local vLLM Block Manager (DreamZero-DROID)" });
-
-      s += path(`M 410 302 V 334 L 249 334 V 368`, { stroke: "var(--ev-a)", sw: 1.6, arrow: `${id}-arr-a` });
-      s += path(`M 540 302 V 334 L 711 334 V 368`, { stroke: "var(--ev-b)", sw: 1.6, arrow: `${id}-arr-b` });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 5. vllm-pool-ar2dit-kv
-  BLUEPRINTS["vllm-pool-ar2dit-kv"] = {
-    title: "图 03-1 · StagePool 副本池 + 7 种 OmniConnector D2H2D + 跨范式 AR → DiT Paged KV 传输",
-    badge: "副本与数据面 · Ch 03",
-    nodes: [
-      { id: "router", tag: "StagePool 路由", title: "亲和优先路由 + Omni DP Coordinator", meta: "Session → Request → Inherited → LB", desc: "严格执行 <code>Session Sticky → Request Binding (_affinity) → Inherited (CFG) → LoadBalancer</code>；分布式由 <code>OmniCoordClientForHub</code> 拉取 <code>UP</code> 副本，支持 Random / RoundRobin / LeastQueueLength。" },
-      { id: "replicas", tag: "独立副本世界", title: "无共享集合通信的 EngineCore 副本池", meta: "TP/DP/PP/EP 封闭于单副本内", desc: "副本间绝无共享 collective world，Ray 退居单副本内进程启动器；单副本失活（<code>EngineDeadError</code>）由 <code>StagePool.evict_replica</code> 局部摘除，不影响存活副本；语音共置支持 <code>_code2wav_secondary_limit</code> 与 <code>blake2b</code> 音频亲和。" },
-      { id: "ar2dit", tag: "跨范式突破", title: "Omni KV Transfer Manager（AR → DiT Paged KV）", meta: "HunyuanImage-3.0 · 兼容 Omni PD 分离", desc: "直接从 AR 块表提取 KV blocks 并以专用 KV key 发布，Diffusion 端拉取后直落 Scheduler 托管的 <b>Diffusion Paged KV</b>（零连续内存转储）；同时支持 Omni PD 分离保留多模态伴随张量。" },
-      { id: "dataplane", tag: "D2H2D 数据面", title: "OmniRunnerDataPlane（4 类强类型载荷）", meta: "key: external_req_id_stage_id_chunk_id", desc: "恪守 <code>CONNECTOR-INV-001~003</code>（只传输、不路由、语义无关），暴露 <code>put/get/cleanup/health</code> 四原语，承载 Hidden States、Codec Codes、Paged KV 与 DiT/VAE Latents。当前全线 D2H2D，直连 D2D 在路线图。" },
-      { id: "c-shm", tag: "单节点默认", title: "SharedMemoryConnector", meta: "零配置 · /dev/shm 句柄", desc: "单机默认回退连接器，通过控制面 metadata 传递 SHM 句柄；2026-02 实测 Qwen2.5-Omni 传输开销仅 <b>5.49 ms</b>（Thinker→Talker）/ <b>0.53 ms</b>（Talker→Vocoder）。" },
-      { id: "c-mc", tag: "多节点高速", title: "Mooncake Store & TransferEngine", meta: "TCP 对象存储 / 最快 RDMA 直传", desc: "<code>MooncakeStoreConnector</code> 走 TCP + Master/Metadata；<code>MooncakeTransferEngineConnector</code> 基于受管内存池提供文档标注最快的跨节点 RDMA/TCP 路径。" },
-      { id: "c-mori", tag: "多节点 RDMA", title: "MoriTransferEngineConnector", meta: "Mori IOEngine RDMA", desc: "基于 Mori IOEngine 的跨节点 RDMA 直传后端，与 Mooncake TE 共同覆盖高性能 RDMA 集群拓扑。" },
-      { id: "c-nixl", tag: "多节点 / XPU", title: "NixlConnector（UCX READ）", meta: "唯一覆盖 Intel XPU 的多节点后端", desc: "基于 UCX 的 NIXL <code>READ</code> 语义，既服务 NVIDIA GPU 集群，也是当前唯一支撑 <b>Intel XPU</b> 跨阶段多节点传输的连接器。" },
-      { id: "c-yr", tag: "Ascend NPU", title: "Yuanrong Store & TransferEngine", meta: "Datasystem+etcd / NPU IPv4 P2P", desc: "<code>YuanrongConnector</code> 依托 Datasystem + etcd；<code>YuanrongTransferEngineConnector</code> 直连 NPU IPv4 并配置 <code>memory_pool_device: \"npu\"</code> 服务昇腾集群。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 515, this.title);
-      // Top Left: StagePool
-      s += band(16, 14, 456, 236, "StagePool 副本池与亲和优先负载均衡（STAGE-INV-100）", "b");
-      s += nodeCard("router", 30, 44, 428, 76, { tone: "b", tag: "AFFINITY → LB", title: "Session Sticky → _affinity → Inherited → LB", sub1: "OmniCoordClientForHub (UP 副本) · Random / RR / LeastQueue", sub2: "本地语音共置：_code2wav_secondary_limit + blake2b 缓存亲和" });
-      s += line(120, 120, 120, 144, { stroke: "var(--ev-b)", sw: 1.5, arrow: `${id}-arr-b` });
-      s += line(244, 120, 244, 144, { stroke: "var(--ev-b)", sw: 1.5, arrow: `${id}-arr-b` });
-      s += line(368, 120, 368, 144, { stroke: "var(--ev-b)", sw: 1.5, arrow: `${id}-arr-b` });
-      s += nodeCard("replicas", 30, 146, 428, 90, { tone: "a", tag: "NO SHARED COLLECTIVE", title: "Replica 0  |  Replica 1  |  Replica k（独立 EngineCore）", sub1: "TP / DP / PP / EP 全封装于副本内部 · Ray 仅作正交启动器", sub2: "EngineDeadError → StagePool.evict_replica 单副本故障隔离" });
-
-      // Top Right: AR->DiT KV
-      s += band(488, 14, 456, 236, "跨范式 AR → DiT Paged KV 与 Omni PD 分离专有路径", "c");
-      s += nodeCard("ar2dit", 502, 44, 428, 192, { tone: "c", tag: "CROSS-PARADIGM KV", title: "AR Block Table → Omni KV Manager → Diffusion Paged KV", sub1: "① 提取已完成 AR 块表按专用 KV Key 发布（无需连续内存转储）", sub2: "② 落入 Diffusion Scheduler 预留 Paged Blocks (HunyuanImage-3.0)" });
-      // Mini sub-diagram cleanly centered inside ar2dit lower half
-      s += pill(522, 146, 114, 24, "AR Paged Blocks", { fill: "var(--bg-code)", stroke: "var(--ev-b)", color: "var(--ev-b)", size: 9.5 });
-      s += line(636, 158, 666, 158, { stroke: "var(--ev-c)", sw: 1.6, arrow: `${id}-arr-c` });
-      s += pill(668, 146, 108, 24, "KV专用Key直传", { fill: "var(--bg-code)", stroke: "var(--ev-c)", color: "var(--ev-c)", size: 9.5, mono: false });
-      s += line(776, 158, 804, 158, { stroke: "var(--ev-a)", sw: 1.6, arrow: `${id}-arr-a` });
-      s += pill(806, 146, 110, 24, "DiT Paged KV", { fill: "var(--bg-code)", stroke: "var(--ev-a)", color: "var(--ev-a)", size: 9.5 });
-      s += txt(716, 200, "同支持 Omni PD 分离：跨交接保留多模态伴随张量，不退化为纯文本", { size: 9.8, fill: "var(--text-muted)", anchor: "middle" });
-
-      // Connectors down to DataPlane
-      s += line(244, 250, 244, 274, { stroke: "var(--ev-d)", sw: 1.5, arrow: `${id}-arr-d` });
-      s += line(716, 250, 716, 274, { stroke: "var(--ev-d)", sw: 1.5, arrow: `${id}-arr-d` });
-
-      // Bottom Band: 7 Connectors
-      s += band(16, 272, 928, 228, "OmniRunnerDataPlane + 7 种 OmniConnectorBase 后端（CONNECTOR-INV-001~003 · 当前 D2H2D）", "d");
-      s += nodeCard("dataplane", 30, 300, 900, 62, { tone: "d", title: "OmniRunnerDataPlane · put / get / cleanup / health · key={req}_{stage}_{chunk}", sub1: "4 类强类型载荷：Hidden States | Codec Codes (left-ctx+finished) | Paged KV Blocks | DiT/VAE Latents（直连 D2D 在路线图）" });
-
-      // 5 grouped cards covering all 7 backends cleanly
-      s += nodeCard("c-shm", 30, 376, 170, 110, { tone: "n", tag: "1 · 单节点", title: "SharedMemory", sub1: "零配置默认回退", sub2: "5.49 / 0.53 ms" });
-      s += nodeCard("c-mc", 212, 376, 174, 110, { tone: "b", tag: "2-3 · MOONCAKE", title: "Store + TE", sub1: "TCP / RDMA 内存池", sub2: "最快跨节点路径" });
-      s += nodeCard("c-mori", 398, 376, 164, 110, { tone: "n", tag: "4 · MORI", title: "Mori TE", sub1: "Mori IOEngine", sub2: "多节点 RDMA" });
-      s += nodeCard("c-nixl", 574, 376, 170, 110, { tone: "a", tag: "5 · NIXL", title: "NixlConnector", sub1: "UCX READ 协议", sub2: "唯一覆盖 Intel XPU" });
-      s += nodeCard("c-yr", 756, 376, 174, 110, { tone: "c", tag: "6-7 · YUANRONG", title: "Store + TE", sub1: "Datasystem / P2P", sub2: "Ascend NPU 专用" });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 6. qwen3-omni-6stack
-  BLUEPRINTS["qwen3-omni-6stack"] = {
-    title: "图 04-1 · Qwen3-Omni 三阶段异步分块流水线与 6 层优化递进阶梯（3×GPU · Seed-TTS EN · c=64）",
-    badge: "六层优化 · Ch 04",
-    nodes: [
-      { id: "st0", tag: "Stage 0 · Thinker", title: "Thinker (30B-A3B MoE · GPU 0)", meta: "enable_prefix_caching · 外层 CUDAGraphWrapper", desc: "唯一开启 <code>enable_prefix_caching</code> 的阶段（复用 KV 与 hidden rows）；Chunk 0 后每步仅发送单行 <code>embed.decode</code>（O(1)）；CUDA 上启 <code>+rotary_embedding</code> 防 MRoPE 垂直融合致音频失真。" },
-      { id: "st1", tag: "Stage 1 · Talker", title: "Talker (3B-A0.3B) + 5L MTP Code Predictor", meta: "recompute_preemption=fail · reserved_blocks", desc: "外层 <code>CUDAGraphWrapper</code> + 内层 5L Predictor 走 <code>torch.compile(dynamic=False, epilogue_fusion=False)</code>；因残差层不可由 layer-0 token 重建，靠 <code>reserved_blocks</code> 防抢占崩溃。" },
-      { id: "st2", tag: "Stage 2 · Code2Wav", title: "Code2Wav (200M ConvNet · VRAM 0.06)", meta: "CUDAGraphDecoderWrapper · precompute_snake_caches()", desc: "按 Connector 块参数枚举 <code>(batch, num_quantizers, frames)</code> 形状桶并预计算 SnakeBeta 缓存；ROCm 强制 <code>enforce_eager=True</code> 避 MIOpen <code>conv_transpose1d</code> 录图缺陷。" },
-      { id: "l1", tag: "Layer 1 · Baseline", title: "Stage Decomposition & Per-Stage Batching", meta: "c=64: 2.16 req/s · TTFP 5884 ms · RTF 1.15", desc: "三阶段独立配置 <code>max_num_seqs=64</code> 与各自批策略，但全量屏障同步与 CPU dispatch 税导致 <code>c=64</code> 下 RTF 1.15（慢于实时）。" },
-      { id: "l2", tag: "Layer 2 · CUDA Graph", title: "差异化 CUDA Graph（PR #523/#669/#2376）", meta: "c=64: 8.60 req/s (+299%) · TTFP 2790 ms · RTF 0.59", desc: "单步吞吐跃升最大的一层：吞吐暴涨 <b>+299%</b>，TTFP 降 53%，RTF 首次快于实时（0.59）。" },
-      { id: "l3", tag: "Layer 3 · Async Chunk", title: "Async Chunk 跨阶段异步分块（PR #727/#951/#1656）", meta: "c=64: 9.30 req/s · TTFP 655 ms (-77%) · RTF 0.63", desc: "<code>_prewarm_async_chunk_stages</code> 提交全零占位入 <code>WAITING_FOR_CHUNK</code>；首块 4 帧（ramp <code>[1,2,4,8,16,25]</code>）/稳态 25+左上下文 25；单步 TTFP 降幅最大（<b>-77%</b>，c=1 达 129 ms）。" },
-      { id: "l4", tag: "Layer 4 · Async Output", title: "Async Output 非阻塞物化（PR #4476）", meta: "c=64: 11.3 req/s (+22%) · TTFP 631 ms · RTF 0.47", desc: "<code>OmniAsyncOutput</code> + <code>NativeOutputWorker</code> 环形槽异步 D2H，将 Talker 步间 GPU 气泡从 <b>~2.8 ms 压至 ~41 µs（~68×）</b>，RTF 暴降 25%。" },
-      { id: "l5", tag: "Layer 5 · Replicas", title: "2× Talker / Code2Wav 局部扩容（PR #2396/#3855）", meta: "c=64: 11.7 req/s (5.42×) · c=32: 6.77 req/s (6.21×)", desc: "保持 GPU 0 单 Thinker，GPU 1/2 扩双 Talker+Code2Wav。但 Table 7 警示：3×H100 在固定长 2500/900 负载 C=32 时 RTF 反升至 <b>0.732</b>（瓶颈回迁至单卡 Thinker）。" },
-      { id: "l6", tag: "Layer 6 · Hot-Path", title: "六项热路径 O(L)→O(1) 清理（PR #3007/#3164/#3878）", meta: "长上下文 E2EL 21.28→7.37 s (-65.4% / 2.89×)", desc: "单行 <code>embed.decode</code>、单卡 <code>uni</code> 去 IPC、消除重复 <code>torch.cat</code>、重写 Code Predictor 弃 HF <code>generate()</code>、常驻 GPU 缓冲跳过 MRoPE、RMSNorm/RoPE <code>fp32</code> 护栏（RTF 0.71→0.28）。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 520, this.title);
-      // Top Pipeline Band
-      s += band(16, 14, 928, 166, "Qwen3-Omni 三阶段异步分块流水线（_prewarm_async_chunk_stages → WAITING_FOR_CHUNK）", "a");
-      s += nodeCard("st0", 30, 46, 266, 118, { tone: "b", tag: "STAGE 0 · GPU 0", title: "Thinker (30B-A3B MoE)", sub1: "Prefix Cache · 外层 CUDAGraphWrapper", sub2: "O(1) embed.decode · +rotary_embedding" });
-      s += nodeCard("st1", 346, 46, 286, 118, { tone: "c", tag: "STAGE 1 · GPU 1/2", title: "Talker (3B-A0.3B) + 5L MTP", sub1: "Predictor torch.compile(epilogue=False)", sub2: "reserved_blocks · 气泡 2.8ms → 41µs" });
-      s += nodeCard("st2", 682, 46, 248, 118, { tone: "a", tag: "STAGE 2 · GPU 1/2", title: "Code2Wav (200M ConvNet)", sub1: "CUDAGraphDecoderWrapper 形状桶", sub2: "VRAM 0.06 · 2× 副本水平扩展" });
-
-      s += line(296, 105, 346, 105, { stroke: "var(--ev-b)", sw: 1.8, arrow: `${id}-arr-b` });
-      s += txt(321, 95, "1 tok", { size: 9.5, weight: 700, fill: "var(--ev-b)", anchor: "middle", mono: true });
-      s += line(632, 105, 682, 105, { stroke: "var(--ev-c)", sw: 1.8, arrow: `${id}-arr-c` });
-      s += txt(657, 95, "4→25f", { size: 9.5, weight: 700, fill: "var(--ev-c)", anchor: "middle", mono: true });
-      s += txt(657, 121, "+25ctx", { size: 9, fill: "var(--text-muted)", anchor: "middle", mono: true });
-
-      // Bottom 6-Layer Ladder
-      s += band(16, 196, 928, 308, "6 层递进优化阶梯（点击每层查看 PR 与实测归因；柱高按 c=64 吞吐比例缩放，L6 为长上下文单请求专项）", "b");
-      const ladder = [
-        { id: "l1", x: 30, name: "L1 Batch", qps: "2.16 req/s", ttfp: "5884 ms", rtf: "RTF 1.15", barH: 20, tone: "r", sub: "基线 (慢于实时)" },
-        { id: "l2", x: 182, name: "L2 CUDA Graph", qps: "8.60 req/s", ttfp: "2790 ms", rtf: "RTF 0.59", barH: 79, tone: "b", sub: "吞吐 +299%" },
-        { id: "l3", x: 334, name: "L3 Async Chunk", qps: "9.30 req/s", ttfp: "655 ms", rtf: "RTF 0.63", barH: 86, tone: "c", sub: "TTFP -77%" },
-        { id: "l4", x: 486, name: "L4 Async Output", qps: "11.3 req/s", ttfp: "631 ms", rtf: "RTF 0.47", barH: 104, tone: "a", sub: "气泡 -68×" },
-        { id: "l5", x: 638, name: "L5 2× Replicas", qps: "11.7 req/s", ttfp: "632 ms", rtf: "RTF 0.47", barH: 108, tone: "a", sub: "累计 5.42×" },
-        { id: "l6", x: 790, name: "L6 Hot-Path", qps: "E2EL 2.89×", ttfp: "-43.8% TTFP", rtf: "RTF 0.28", barH: 108, tone: "d", sub: "长上下文专项" },
-      ];
-      const baseLine = 398;
-      s += line(26, baseLine, 934, baseLine, { stroke: "var(--border)", sw: 1 });
-      ladder.forEach((it) => {
-        const t = TONES[it.tone];
-        const barY = baseLine - it.barH;
-        let g = `<g class="arch-node" data-node-id="${it.id}" tabindex="0" role="button" aria-label="${esc(it.name)}">`;
-        g += box(it.x, 228, 140, 260, { fill: "var(--bg-panel)", stroke: t.stroke, sw: 1.25, rx: 8, cls: "node-box" });
-        g += txt(it.x + 70, 246, it.name, { size: 10.8, weight: 700, fill: "var(--text)", anchor: "middle" });
-        g += `<rect x="${it.x + 36}" y="${barY}" width="68" height="${it.barH}" rx="5" fill="${t.fill}" stroke="${t.stroke}" stroke-width="1.3"${it.id === "l6" ? ' stroke-dasharray="4 3"' : ""}/>`;
-        g += txt(it.x + 70, barY - 6, it.qps, { size: 10.2, weight: 700, fill: t.accent, anchor: "middle", mono: true });
-        g += txt(it.x + 70, 418, it.ttfp, { size: 10.2, weight: 600, fill: "var(--text)", anchor: "middle", mono: true });
-        g += txt(it.x + 70, 436, it.rtf, { size: 10, fill: "var(--text-muted)", anchor: "middle", mono: true });
-        g += pill(it.x + 14, 450, 112, 22, it.sub, { fill: t.fill, stroke: t.stroke, color: t.accent, size: 9.5, mono: false });
-        g += `</g>`;
-        s += g;
-      });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 7. diffusion-cb-mixfusion
-  BLUEPRINTS["diffusion-cb-mixfusion"] = {
-    title: "图 06-1 · Diffusion Step Continuous Batching 7 步 Tick + MixFusion GCD 切块与 3 路 Attention 隔离",
-    badge: "Diffusion 调度 · Ch 05–06",
-    nodes: [
-      { id: "sched", tag: "Runtime 边界", title: "DiffusionEngine + StepScheduler（不变量 001–005）", meta: "DiffusionSchedulerOutput 唯一契约", desc: "<code>DiffusionEngine</code> 单 busy loop 串行化调度与控制 RPC；<code>StepScheduler</code> 允许不同总步数与 <code>step_index</code> 混批（1×H100 512² 20-step C=1→8 吞吐 <b>1.98×</b>，显存 55,147→55,152 MiB）。" },
-      { id: "tick13", tag: "Tick 1–3", title: "准入编码 → InputBatch → 融合去噪", meta: "prepare_encode → denoise_step", desc: "① 新入队请求接收跨 Stage KV 并执行一次 <code>prepare_encode</code> 初始化私有 <code>state.scheduler</code>；② 聚合存量与新请求构建 <code>InputBatch</code>；③ 单次融合 <code>denoise_step</code> 推进全部活跃请求 1 步。" },
-      { id: "tick47", tag: "Tick 4–7", title: "切分预测 → 独立步进 → 末步解码 → 退休失效", meta: "BATCH-INV-001~004 零泄漏", desc: "④ 按 <code>request_id</code> 切分 <code>noise_pred</code>；⑤ 逐请求 <code>step_scheduler</code> 更新私有 latents；⑥ 到达 chunk/末步 <code>post_decode</code> 投递队列；⑦ 写回未完成态，退休终态并失效缓存 <code>InputBatch</code> 防弱引用泄漏。" },
-      { id: "mf-in", tag: "MixFusion · 输入", title: "混合分辨率输入与 1328² 素数陷阱", meta: "A:1024²(4096) B:1024×768(3072) C:768×1024(3072)", desc: "常规 Step CB 将分辨率纳入兼容性键引发 FIFO 队头阻塞；MixFusion 以 16 px/token 展平为 1D 长度。若混入 <code>1328²</code>（83×83=6889，与 1024 互质），GCD 跌至 1、chunks 飙至 17,129，被预算门控拒绝。" },
-      { id: "mf-gcd", tag: "MixFusion · 切块", title: "GCD 零填充切块 + fits_chunk_budget 门控", meta: "[10, 1024, D] · 省 20% 算力 · 逐请求 2D RoPE", desc: "取 <code>chunk_size=gcd(n_i)>=256</code> 且 <code>chunk_count<=128</code>，零填充堆叠为原生 3D <code>[rows, tokens, D]</code> 贯穿全部 Linear/MLP/Norm；经 <code>MixFusionExpandRows</code> 展开调制并按真实 2D 网格独立算 RoPE。" },
-      { id: "att-cuda", tag: "路由 1 · CUDA", title: "多文档 Varlen FlashAttention 硬隔离", meta: "cu_seqlens = [0, 4224, 7424, 10624]", desc: "在 <code>Attention.forward</code> 按后端能力自动路由：拼为扁平缓冲，通过单次 varlen kernel 在样本边界硬隔离，零跨图注意力泄漏。" },
-      { id: "att-npu", tag: "路由 2 · Ascend", title: "固定长 + Mask 图长分桶 + PR #11865 直连快路径", meta: "Ascend 910B1 FLASH_ATTN · 4096 桶 + 3072 桶", desc: "仅在 Attention 内按相同图像 token 长分桶（B/C 共享 3072 桶但保持独立 batch 行与独立 RoPE），仅对文本补零加缓存 key mask；PR #11865 对同图长走直连快路径省去每层 gather/scatter（4×768² <b>-21.5%</b>）。" },
-      { id: "att-fix", tag: "路由 3 · 兜底", title: "固定长无 Mask（总长完全一致分组）", meta: "text_len + img_len 精确分组", desc: "对既不支持 varlen 也不支持 key mask 的后端，按「文本+图像总长」完全一致分组执行，保持 fail-closed 安全降级。" },
-      { id: "mf-bench", tag: "实测收益", title: "H200 & Ascend 910B1 端到端实测", meta: "H200 -13.7% · PSNR 30.11 dB · Ascend -5.8%", desc: "H200 单步混合 4 图 <b>793.1→684.4 ms (-13.7%)</b>，kernel 启动 -59%，submission gap -97%；HTTP 中位等待 <b>14.33→0.63 s</b>；Ascend 910B1 单步 <b>2635.0→2483.4 ms (-5.8%)</b>。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 535, this.title);
-      // Top Half: Step CB 7-Step Tick
-      s += band(16, 14, 928, 206, "Step-Level Continuous Batching · 7 步 Tick 动态插队闭环（1×H100 512² C=1→8 吞吐 1.98×）", "b");
-      s += nodeCard("sched", 30, 46, 224, 158, { tone: "b", tag: "SCHEDULER", title: "DiffusionEngine + StepScheduler", sub1: "不同总步数 & step_index 混批", sub2: "唯一契约: DiffusionSchedulerOutput" });
-
-      // Right area: 7-Step U-flow grouped into two clickable zones + clear numbered step pills
-      s += `<g class="arch-node" data-node-id="tick13" tabindex="0" role="button" aria-label="Tick 1-3 准入与融合去噪">`;
-      s += box(276, 46, 654, 72, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.3, rx: 8, cls: "node-box" });
-      s += txt(288, 63, "前向阶段（Tick 1 → 3）：去噪步边界动态接纳新请求并融合前向", { size: 10.5, weight: 700, fill: "var(--ev-a)" });
-      const topSteps = [
-        [290, "① prepare_encode", "新请求编码 + 接 KV"],
-        [504, "② InputBatch", "汇集存量与新请求"],
-        [718, "③ denoise_step", "跨 step_index 融合去噪"],
-      ];
-      topSteps.forEach(([x, t1, t2], i) => {
-        s += box(x, 71, 192, 38, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1, rx: 6 });
-        s += txt(x + 96, 87, t1, { size: 10.5, weight: 700, fill: "var(--text)", anchor: "middle", mono: true });
-        s += txt(x + 96, 102, t2, { size: 9.3, fill: "var(--text-muted)", anchor: "middle" });
-        if (i < 2) s += line(x + 192, 90, x + 214, 90, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-      });
-      s += `</g>`;
-
-      s += `<g class="arch-node" data-node-id="tick47" tabindex="0" role="button" aria-label="Tick 4-7 切分步进与退休">`;
-      s += box(276, 132, 654, 72, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.3, rx: 8, cls: "node-box" });
-      s += txt(288, 149, "提交与退休阶段（Tick 4 → 7）：按 request_id 严格隔离与零泄漏回收", { size: 10.5, weight: 700, fill: "var(--ev-c)" });
-      const botSteps = [
-        [290, "⑦ Retire/Invalidate", "终态退休失效缓存"],
-        [450, "⑥ post_decode", "chunk/末步出队"],
-        [610, "⑤ step_scheduler", "私有状态独立步进"],
-        [770, "④ Split noise_pred", "按 request_id 切分"],
-      ];
-      botSteps.forEach(([x, t1, t2], i) => {
-        s += box(x, 157, 146, 38, { fill: "var(--bg-panel)", stroke: "var(--ev-c)", sw: 1, rx: 6 });
-        s += txt(x + 73, 173, t1, { size: 10, weight: 700, fill: "var(--text)", anchor: "middle", mono: true });
-        s += txt(x + 73, 188, t2, { size: 9.2, fill: "var(--text-muted)", anchor: "middle" });
-        if (i < 3) s += line(x + 160, 176, x + 146, 176, { stroke: "var(--ev-c)", sw: 1.5, arrow: `${id}-arr-c` });
-      });
-      s += `</g>`;
-
-      // Connectors between scheduler and tick loop
-      s += line(254, 82, 276, 82, { stroke: "var(--ev-b)", sw: 1.6, arrow: `${id}-arr-b` });
-      s += line(842, 118, 842, 132, { stroke: "var(--ev-c)", sw: 1.5, arrow: `${id}-arr-c` });
-      s += line(276, 176, 254, 176, { stroke: "var(--ev-c)", sw: 1.5, arrow: `${id}-arr-c` });
-
-      // Bottom Half: MixFusion
-      s += band(16, 236, 928, 284, "MixFusion 混合分辨率 GCD 切块与 3 路能力自适应 Attention 隔离（PR #6711 / #11865 · Qwen-Image）", "d");
-      s += nodeCard("mf-in", 30, 268, 190, 236, { tone: "n", tag: "MIXED INPUTS", title: "异构分辨率队列", sub1: "A: 1024² → 4096 tok", sub2: "B/C: 1024×768 → 3072" });
-      // Add visual mini-bars inside mf-in
-      s += pill(44, 388, 162, 22, "A: 4 × 1024 (64×64)", { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", color: "var(--ev-b)", size: 9.3 });
-      s += pill(44, 416, 128, 22, "B: 3 × 1024 (64×48)", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", size: 9.3 });
-      s += pill(44, 444, 128, 22, "C: 3 × 1024 (48×64)", { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", color: "var(--ev-c)", size: 9.3 });
-      s += pill(44, 472, 162, 22, "✕ 1328²=6889 互质拒绝", { fill: "rgba(248,81,73,0.14)", stroke: "var(--danger)", color: "var(--danger)", size: 9.2, mono: false });
-
-      s += line(220, 386, 244, 386, { stroke: "var(--ev-d)", sw: 1.6, arrow: `${id}-arr-d` });
-
-      s += nodeCard("mf-gcd", 246, 268, 228, 236, { tone: "d", tag: "GCD + GATE", title: "1D GCD 零填充切块", sub1: "gcd(4096,3072,3072) = 1024", sub2: "fits_chunk_budget: C≥256, N≤128" });
-      s += box(262, 376, 196, 114, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(360, 395, "Packed Tensor [10, 1024, D]", { size: 10.2, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-      s += txt(360, 415, "• 保留原生 3D Linear/MLP 契约", { size: 9.6, fill: "var(--text-muted)", anchor: "middle" });
-      s += txt(360, 433, "• 比 Pad-to-4096 省 20% 算力", { size: 9.6, fill: "var(--ev-a)", anchor: "middle" });
-      s += txt(360, 451, "• MixFusionExpandRows 调制展开", { size: 9.4, fill: "var(--text-muted)", anchor: "middle", mono: true });
-      s += txt(360, 469, "• image_rope_prepare 逐请求 2D RoPE", { size: 9.2, fill: "var(--text-muted)", anchor: "middle", mono: true });
-
-      // Arrows to 3 Attention routes
-      s += path(`M 474 386 H 492 V 304 H 506`, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
-      s += path(`M 474 386 H 506`, { stroke: "var(--ev-a)", sw: 1.4, arrow: `${id}-arr-a` });
-      s += path(`M 474 386 H 492 V 468 H 506`, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
-
-      s += nodeCard("att-cuda", 508, 268, 224, 72, { tone: "b", tag: "ROUTE 1 · CUDA", title: "多文档 Varlen FlashAttn", sub1: "cu_seqlens=[0,4224,7424,10624]", monoSub: true });
-      s += nodeCard("att-npu", 508, 350, 224, 72, { tone: "a", tag: "ROUTE 2 · ASCEND", title: "图长分桶 + PR #11865 直连", sub1: "4096/3072 桶 + Key Mask", monoSub: false });
-      s += nodeCard("att-fix", 508, 432, 224, 72, { tone: "n", tag: "ROUTE 3 · NO-MASK", title: "固定长无 Mask 分组", sub1: "按 text+img 总长一致分组", monoSub: false });
-
-      // Merge to output benchmark box
-      s += path(`M 732 304 H 746 V 386 H 760`, { stroke: "var(--ev-b)", sw: 1.3 });
-      s += path(`M 732 386 H 760`, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-      s += path(`M 732 468 H 746 V 386 H 760`, { stroke: "var(--text-muted)", sw: 1.3 });
-
-      s += nodeCard("mf-bench", 762, 268, 168, 236, { tone: "a", tag: "UNPACK & VERIFIED", title: "按 Plan 还原输出", sub1: "H200 单步 -13.7%", sub2: "793.1 → 684.4 ms" });
-      s += txt(846, 396, "Kernel 启动 -59%", { size: 9.8, fill: "var(--text)", anchor: "middle" });
-      s += txt(846, 415, "Gap 155.6→4.5 ms", { size: 9.6, fill: "var(--ev-a)", anchor: "middle", mono: true });
-      s += txt(846, 434, "等待 14.33→0.63 s", { size: 9.6, fill: "var(--ev-b)", anchor: "middle", mono: true });
-      s += txt(846, 453, "PSNR 30.11 dB", { size: 9.6, fill: "var(--text-muted)", anchor: "middle", mono: true });
-      s += txt(846, 474, "910B1 -5.8% / -21.5%", { size: 9.5, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 8. sp-cuda-vs-ascend
-  BLUEPRINTS["sp-cuda-vs-ascend"] = {
-    title: "图 07-1 · Sequence Parallel 4 模拓扑 + CUDA 零 SM Copy-Engine vs Ascend NPU 侧流 HCCL 对比",
-    badge: "序列并行 · Ch 07",
-    nodes: [
-      { id: "sp-u", tag: "Mode 1 · Ulysses", title: "Strict Ulysses + Packed QKV + UAA", meta: "[B, S/U, H, D] ↔ [B, S, H/U, D]", desc: "<code>VLLM_OMNI_PACKED_QKV=1</code> 将 3 次正向 All-to-All 合并为 1 次；<code>ulysses_mode=\"advanced_uaa\"</code> 处理非整除头数（如 Z-Image-Turbo 30 头 / U=4 免除 <code>auto_pad</code> 与 mask）。" },
-      { id: "sp-r", tag: "Mode 2 · Ring", title: "Ring Attention（轮转 K/V + FP32 LSE 融合）", meta: "VLLM_OMNI_RING_CE_TRANSPORT=1", desc: "保持序列切分轮转 K/V，经 <code>try_fused_ring_merge</code> 做 FP32 LSE 融合；不支持任意 mask（可用 <code>valid_kv_length</code> 裁剪连续后缀）；CUDA 可启 NVLink 双缓冲 DMA 替代 NCCL send/recv。" },
-      { id: "sp-usp", tag: "Mode 3 · USP", title: "Hybrid USP（U × R）", meta: "4×H100 Qwen-Image 1536²: 2.87× / 4.54×", desc: "内层 Ulysses + 外层 Ring；要求同 Ring 组各 rank 在 Ulysses 后观察到一致 <code>S_global</code>。实测 4×H100 1536² 经 Ulysses2+CFG2 从 23.60→8.22 s（<b>2.87×</b>），叠加 Cache-DiT 达 5.20 s（<b>4.54×</b>）。" },
-      { id: "sp-ag", tag: "Mode 4 · 2D AG-KV", title: "2D Ulysses × AllGather-KV（U × A, R=1）", meta: "ulysses_rank=p%U · defer_joint=True", desc: "面向需要稳定全局 K/V 索引的稀疏掩码注意力；Ulysses 阶段设 <code>defer_joint=True</code> 避免 joint K/V 重复 A 份，再 AllGather 全局 K/V 执行 local-Q / global-KV。" },
-      { id: "cu-sym", tag: "CUDA · SymMem", title: "a2a_permute（对称内存 + 零 compile break）", meta: "torch.distributed._symmetric_memory", desc: "通过函数式自定义算子与 <code>register_fake</code> 消除 <code>torch.compile</code> 图断裂，直接输出零拷贝视图工作区。" },
-      { id: "cu-ov", tag: "CUDA · CE Overlap", title: "CEOverlapUlysses（0 SM 抢占 DMA 流水）", meta: "cudaMemcpy2DAsync + cuStreamWriteValue32/WaitValue32", desc: "每 peer 独立流发 DMA 并以 Stream Memory Ops 对称同步（不抢占任何 SM 算力）；本卡行保留在计算流防饿死；首调运行 bit-identical <code>VERDICTS</code> 守卫（Graph Capture 下禁用重叠）。" },
-      { id: "npu-sym", tag: "Ascend · SymMem", title: "NPUUlyssesSymmetricMemory（Triton-Ascend）", meta: "Python + Triton-Ascend + NPUSHMEM + cann-shmem", desc: "仓库内零 C++/AscendC 扩展；强约束：仅 eager、strict Ulysses（R=A=1）、须覆盖单 HCCS 域全部 <code>WORLD</code> rank（工厂拒绝与 2D AllGather-KV 组合）。" },
-      { id: "npu-ov", tag: "Ascend · Side-Stream", title: "NPUOverlapUlysses（非对称同步 + 异构分块）", meta: "NPU Event (去) ≠ Work.wait() (回) · <3 MiB 跳过", desc: "独立 <code>torch.npu.Stream</code> 跑异步 HCCL；因 NPU 流事件不观测异步 HCCL，回程必须调 <b><code>Work.wait()</code></b>！支持异构分块 <code>[2,10,2]</code>（56 头/4 卡），单 peer 单张量 <code><3 MiB</code> 自动跳过避 <b>~0.2 ms</b> HCCL 固定开销；Ascend A5 开重叠须设 <code>hccl_expansion_mode=2</code> (AICPU)。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 520, this.title);
-      // Top SP Modes Band
-      s += band(16, 14, 928, 152, "两层正交 SP 架构（非侵入 _sp_plan 钩子 × ParallelAttentionStrategy）· sp_size = U × R × A", "b");
-      s += nodeCard("sp-u", 30, 44, 214, 108, { tone: "b", tag: "ULYSSES + UAA", title: "Strict Ulysses / UAA", sub1: "Packed QKV 3→1 A2A", sub2: "Z-Image 30头/U=4 免Pad" });
-      s += nodeCard("sp-r", 258, 44, 214, 108, { tone: "a", tag: "RING ATTN", title: "Ring Attention", sub1: "FP32 LSE 融合更新", sub2: "RING_CE_TRANSPORT=1" });
-      s += nodeCard("sp-usp", 486, 44, 214, 108, { tone: "c", tag: "HYBRID USP", title: "Hybrid USP (U × R)", sub1: "内 Ulysses + 外 Ring", sub2: "1536² 2.87× / 4.54×" });
-      s += nodeCard("sp-ag", 714, 44, 216, 108, { tone: "d", tag: "2D U×A", title: "Ulysses × AllGather-KV", sub1: "defer_joint=True 防重复", sub2: "稀疏掩码全局 K/V" });
-
-      // Bottom Left: CUDA
-      s += band(16, 182, 456, 322, "NVIDIA CUDA 底层实现（零 SM 抢占 Copy Engine + 对称同步）", "a");
-      s += nodeCard("cu-sym", 30, 212, 428, 72, { tone: "a", tag: "SYMMETRIC MEM", title: "a2a_permute · _symmetric_memory + register_fake", sub1: "零 torch.compile break · 零拷贝视图工作区 · 仅均分头块" });
-      s += `<g class="arch-node" data-node-id="cu-ov" tabindex="0" role="button" aria-label="CUDA CEOverlapUlysses">`;
-      s += box(30, 298, 428, 192, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.35, rx: 8, cls: "node-box" });
-      s += txt(44, 318, "CEOverlapUlysses · 双流零 SM 流水线（首调 VERDICTS 守卫）", { size: 11, weight: 700, fill: "var(--ev-a)" });
-      // Compute stream row
-      s += txt(44, 352, "Compute", { size: 9.8, weight: 700, fill: "var(--text-muted)", mono: true });
-      s += box(106, 336, 98, 24, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 4 });
-      s += txt(155, 352, "Local Row", { size: 9.5, weight: 700, fill: "var(--ev-b)", anchor: "middle", mono: true });
-      s += box(214, 336, 106, 24, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", rx: 4 });
-      s += txt(267, 352, "Attn Chunk 0", { size: 9.5, weight: 700, fill: "var(--ev-a)", anchor: "middle", mono: true });
-      s += box(330, 336, 114, 24, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", rx: 4 });
-      s += txt(387, 352, "Attn Chunk 1", { size: 9.5, weight: 700, fill: "var(--ev-a)", anchor: "middle", mono: true });
-      // CE DMA stream row
-      s += txt(44, 412, "CopyEng", { size: 9.8, weight: 700, fill: "var(--text-muted)", mono: true });
-      s += box(106, 396, 102, 24, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 4 });
-      s += txt(157, 412, "DMA C0 (0 SM)", { size: 9.2, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-      s += box(218, 396, 102, 24, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 4 });
-      s += txt(269, 412, "DMA C1 (0 SM)", { size: 9.2, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-      s += box(330, 396, 114, 24, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 4 });
-      s += txt(387, 412, "Out DMA C0", { size: 9.2, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-      // Symmetric sync arrows
-      s += line(194, 396, 224, 360, { stroke: "var(--ev-a)", sw: 1.4, arrow: `${id}-arr-a` });
-      s += line(310, 396, 340, 360, { stroke: "var(--ev-a)", sw: 1.4, arrow: `${id}-arr-a` });
-      s += pill(44, 434, 400, 22, "对称原语：cuStreamWriteValue32 / cuStreamWaitValue32（0 SM 抢占）", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", size: 9.4, mono: false });
-      s += txt(244, 476, "注：CUDA/Ascend 双平台在 Graph Capture 时均禁用 Overlap", { size: 9.6, fill: "var(--text-muted)", anchor: "middle" });
-      s += `</g>`;
-
-      // Bottom Right: Ascend NPU
-      s += band(488, 182, 456, 322, "Huawei Ascend NPU 底层实现（侧流 HCCL + 非对称同步 + 异构分块）", "d");
-      s += nodeCard("npu-sym", 502, 212, 428, 72, { tone: "c", tag: "TRITON-ASCEND", title: "NPUUlyssesSymmetricMemory · NPUSHMEM + cann-shmem", sub1: "无 C++ 扩展 · 限 eager + strict Ulysses + 满单 HCCS WORLD" });
-      s += `<g class="arch-node" data-node-id="npu-ov" tabindex="0" role="button" aria-label="Ascend NPUOverlapUlysses">`;
-      s += box(502, 298, 428, 192, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", sw: 1.35, rx: 8, cls: "node-box" });
-      s += txt(516, 318, "NPUOverlapUlysses · 默认 auto/nccl（无需 cann-shmem）", { size: 11, weight: 700, fill: "var(--ev-d)" });
-      // Compute stream row (heterogeneous [2, 10, 2])
-      s += txt(516, 352, "Compute", { size: 9.8, weight: 700, fill: "var(--text-muted)", mono: true });
-      s += box(580, 336, 62, 24, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 4 });
-      s += txt(611, 352, "QKV", { size: 9.3, weight: 700, fill: "var(--ev-b)", anchor: "middle", mono: true });
-      s += box(652, 336, 64, 24, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", rx: 4 });
-      s += txt(684, 352, "2H 首块", { size: 9.2, weight: 700, fill: "var(--ev-c)", anchor: "middle" });
-      s += box(724, 336, 126, 24, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", rx: 4 });
-      s += txt(787, 352, "10H 主体计算", { size: 9.3, weight: 700, fill: "var(--ev-c)", anchor: "middle" });
-      s += box(858, 336, 58, 24, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", rx: 4 });
-      s += txt(887, 352, "2H 尾", { size: 9.2, weight: 700, fill: "var(--ev-c)", anchor: "middle" });
-      // Side stream row
-      s += txt(516, 412, "SideHCCL", { size: 9.5, weight: 700, fill: "var(--text-muted)", mono: true });
-      s += box(598, 396, 58, 24, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 4 });
-      s += txt(627, 412, "A2A 2H", { size: 9, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-      s += box(664, 396, 98, 24, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 4 });
-      s += txt(713, 412, "A2A 10H", { size: 9, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-      s += box(770, 396, 68, 24, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 4 });
-      s += txt(804, 412, "A2A 2H", { size: 9, weight: 700, fill: "var(--ev-d)", anchor: "middle", mono: true });
-      // Asymmetric arrows (clean label clearance)
-      s += line(611, 360, 611, 396, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
-      s += txt(605, 382, "NPU Event", { size: 8.6, fill: "var(--ev-b)", anchor: "end", mono: true });
-      s += line(656, 396, 672, 360, { stroke: "var(--danger)", sw: 1.5, arrow: `${id}-arr-r` });
-      s += txt(678, 382, "Work.wait()!", { size: 8.8, weight: 700, fill: "var(--danger)", mono: true });
-      s += pill(516, 434, 400, 22, "异构分块 [2,10,2] · <3 MiB 跳过 (~0.2ms HCCL 税)", { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", color: "var(--ev-d)", size: 9.4, mono: false });
-      s += txt(716, 476, "Ascend A5 警告：开重叠须设 hccl_expansion_mode=2 (AICPU)，禁选 3 (AIV)", { size: 9.4, weight: 600, fill: "var(--danger)", anchor: "middle" });
-      s += `</g>`;
-
-      return s + "</svg>";
-    },
-  };
-
-  // 9. sglang-spg-4tier-comm
-  BLUEPRINTS["sglang-spg-4tier-comm"] = {
-    title: "图 10-1 · SGLang-Omni SPG 三层拓扑 + 4 层零拷贝通信平面与 Dual AR 单 CUDA Graph",
-    badge: "SPG 与零拷贝 · Ch 08–10",
-    nodes: [
-      { id: "spg-math", tag: "SPG 五元组", title: "T = (G, π, r, q, μ) 与 3 大可测特征", meta: "Qwen3-TTS 27% GPU-busy → 3 副本 1.60×", desc: "拒绝「1 模块 = 1 进程」直译：按同步粒度 × 瓶颈资源 × 常驻状态规模推导融合与同卡复制（<code>--mps on --weight-share on</code> 共享只读权重，1×H200 3 副本 Qwen3-TTS <b>1.60×</b>、CosyVoice3 <b>2.05×</b>）。" },
-      { id: "coord", tag: "控制面", title: "Coordinator（SessionGraphRunner）", meta: "max_in_flight · β_a · 1 GiB 整流驱逐", desc: "准入期固化请求全生命周期副本绑定 <code>β_a</code> 与单调 <code>generation</code>；流积压超 <b>1 GiB</b> 时按读端最久空闲<b>整条驱逐</b>（HTTP 503），严禁丢单个音频 chunk 损坏声码器；子进程死亡触发全管线 fail-fast。" },
-      { id: "stage", tag: "纯 IO 壳", title: "Stage（对 Scheduler 完全透明）", meta: "AggregatedInput · receive_lane_tails · StreamQueue", desc: "以 <code>(request_id, from_stage)</code> 维护 Future 链在并发 Relay 下严格保序；<code>drain_outbox_external()</code> 每批抽 <=64 条并聚拢 <code>StreamChunkBatchMessage</code>；支持 <code>http_routes</code> Unix Socket 零 import 托管 ASGI。" },
-      { id: "sched5", tag: "5 类 Scheduler", title: "Omni / Simple / Session / UMMController / Code2Wav", meta: "DFlash/EAGLE3 同步校验 · UMM shed() 503", desc: "<code>OmniScheduler</code> 复用 SGLang 批调度与 RadixCache（禁用 <code>event_loop_overlap</code>）；<code>UMMController</code> 支持交替多轮理解-生成-检视与主动卸荷 <code>shed()</code>；<code>ModelRunner</code> 含 <code>FeedbackARModelRunner</code> + Dual AR 单图。" },
-      { id: "t1", tag: "Tier 1 · 同进程", title: "LOCAL_OBJECT（LocalStageDispatcher）", meta: "零序列化 · 无 ZMQ · 无 ACK", desc: "直接传递 Python 对象引用；接收端只读；Fan-out 多目标经 <code>is_isolated_projected_payload()</code> 校验容器独立性后允许零拷贝共享叶节点张量。" },
-      { id: "t2", tag: "Tier 2 · 同卡跨进程", title: "Direct PyTorch CUDA IPC", meta: "TorchCudaIpcPayload v1 · Stream <=64 KiB meta", desc: "<code>ForkingPickler</code> 编码 CUDA 存储句柄，无大小上限、无 ACK；若遇到上游导入张量二次导出被 PyTorch 拒绝，自动捕获平滑回退至 Tier 3 Pooled <code>CudaIpcRelay</code>。" },
-      { id: "t3", tag: "Tier 3 · 同节点 Relay", title: "Pooled CudaIpcRelay (64 KiB 槽) + Inline <=16 KiB + ShmRelay", meta: "512 MiB×2 · stranded_slots 防 GPU UAF · MLA KV 直传", desc: "<code>ContiguousSlotAllocator</code> 首次适配连续 64 KiB 槽位，目标设备导入 <code>interprocess=True</code> Event；超时/取消刻意滞留 <b><code>stranded_slots</code></b> 杜绝 GPU UAF；支持 <code>sgl_kernel.transfer_kv_per_layer_mla</code> 分页 KV 直传；小 CPU 流块 <code><=16 KiB</code> 聚包内联；大音频走 ZMQ 双帧 <code>copy=False</code>。" },
-      { id: "t4", tag: "Tier 4 · 跨节点", title: "MooncakeRelay（无 etcd P2PHANDSHAKE RDMA）", meta: "512 MiB×2 预注册池 · TransferOpcode.Read + Notify", desc: "初始化一次性预注册连续内存池消除逐请求 MR 税；接收端发单边 RDMA Read 附完成通知，发送端每 <b>1 ms</b> 轮询 <code>get_notifies()</code> 释放 <code>CreditAllocator</code> 槽位。" },
-      { id: "cbw", tag: "生命周期契约", title: "DataRef v1 + Control-before-wait 协议", meta: "put_async → ZMQ DataReady → Read/Wait → DataAck", desc: "先发 <code>DataReadyMessage(DataRef)</code> 再异步 <code>watch_pending</code> 等 <code>DataAckMessage</code>，彻底规避信用制后端（Mooncake/NIXL）发生“发送端死等完成而接收端未见元数据”的死锁。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 535, this.title);
-      // Top Band: SPG + Pipeline Chain
-      s += band(16, 14, 928, 178, "SPG 拓扑形式化与源码四层精简执行链（Issue #188 从 8–10 层收敛至 4 层）", "b");
-      s += nodeCard("spg-math", 30, 44, 242, 134, { tone: "c", tag: "SPG FORMALISM", title: "T = (G, π, r, q, μ)", sub1: "同步粒度 × 瓶颈资源 × 状态", sub2: "MPS+IPC: 1.60× / 2.05×" });
-      s += nodeCard("coord", 294, 44, 198, 134, { tone: "b", tag: "COORDINATOR", title: "SessionGraphRunner", sub1: "固定 β_a · generation", sub2: "1 GiB 整流驱逐 (503)" });
-      s += nodeCard("stage", 514, 44, 198, 134, { tone: "a", tag: "PURE IO SHELL", title: "Stage + StreamQueue", sub1: "AggregatedInput Fan-in", sub2: "lane_tails 严格保序" });
-      s += nodeCard("sched5", 734, 44, 196, 134, { tone: "d", tag: "SCHED + RUNNER", title: "5 Scheduler + Runner", sub1: "Omni / UMM / FeedbackAR", sub2: "Dual AR 单图 126 tok/s" });
-
-      s += line(272, 111, 294, 111, { stroke: "var(--ev-c)", sw: 1.5, dash: "4 2", arrow: `${id}-arr-c` });
-      s += line(492, 111, 514, 111, { stroke: "var(--ev-b)", sw: 1.6, arrow: `${id}-arr-b` });
-      s += line(712, 111, 734, 111, { stroke: "var(--ev-a)", sw: 1.6, arrow: `${id}-arr-a` });
-
-      // Downward arrow from Stage to CommRouter
-      s += line(613, 178, 613, 208, { stroke: "var(--ev-a)", sw: 1.6, arrow: `${id}-arr-a` });
-
-      // Bottom Band: 4-Tier Comm Plane
-      s += band(16, 206, 928, 314, "CommRouter 4 层放置感知零拷贝数据面（零用户开关 · ZMQ 控制面与多级数据面正交）", "a");
-      s += nodeCard("t1", 30, 238, 192, 184, { tone: "a", tag: "TIER 1 · 同进程", title: "LOCAL_OBJECT", sub1: "Python 对象引用直传", sub2: "0 序列化 · 无 ACK" });
-      s += txt(126, 344, "LocalStageDispatcher", { size: 9.4, fill: "var(--text-muted)", anchor: "middle", mono: true });
-      s += txt(126, 366, "Fan-out 独立容器校验", { size: 9.4, fill: "var(--text-muted)", anchor: "middle" });
-      s += pill(48, 386, 156, 20, "延迟最低 · 只读共享", { fill: "var(--bg-code)", stroke: "var(--ev-a)", color: "var(--ev-a)", size: 9, mono: false });
-
-      s += nodeCard("t2", 236, 238, 206, 184, { tone: "b", tag: "TIER 2 · 同卡跨进程", title: "Direct CUDA IPC", sub1: "ForkingPickler 句柄", sub2: "无大小上限 · 无 ACK" });
-      s += txt(339, 344, "Stream <= 64 KiB meta", { size: 9.4, fill: "var(--text-muted)", anchor: "middle", mono: true });
-      s += txt(339, 366, "二次导出异常自动降级", { size: 9.4, fill: "var(--ev-d)", anchor: "middle" });
-      s += pill(254, 386, 170, 20, "自动回退 → Tier 3 Pooled", { fill: "var(--bg-code)", stroke: "var(--ev-b)", color: "var(--ev-b)", size: 9, mono: false });
-
-      s += nodeCard("t3", 456, 238, 260, 184, { tone: "d", tag: "TIER 3 · 同节点 RELAY", title: "Pooled CudaIpc / Shm", sub1: "64 KiB 连续槽 · 512MiB×2", sub2: "stranded_slots 防 GPU UAF" });
-      s += txt(586, 344, "MLA KV 直传 · <=16KiB 聚包", { size: 9.4, fill: "var(--text-muted)", anchor: "middle", mono: true });
-      s += txt(586, 366, "ShmRelay 单拷贝 / ZMQ 双帧", { size: 9.4, fill: "var(--text-muted)", anchor: "middle" });
-      s += pill(474, 386, 224, 20, "目标卡导入 Event + 8 线程 Wait", { fill: "var(--bg-code)", stroke: "var(--ev-d)", color: "var(--ev-d)", size: 9, mono: false });
-
-      s += nodeCard("t4", 730, 238, 200, 184, { tone: "c", tag: "TIER 4 · 跨节点", title: "MooncakeRelay", sub1: "无 etcd P2PHANDSHAKE", sub2: "512MiB×2 预注册 RDMA" });
-      s += txt(830, 344, "单边 Read + Notify", { size: 9.4, fill: "var(--text-muted)", anchor: "middle", mono: true });
-      s += txt(830, 366, "1 ms 轮询释放 Credit", { size: 9.4, fill: "var(--text-muted)", anchor: "middle" });
-      s += pill(748, 386, 164, 20, "另注册 Nixl / NcclRelay", { fill: "var(--bg-code)", stroke: "var(--ev-c)", color: "var(--ev-c)", size: 9, mono: false });
-
-      // Fallback arrows across tiers
-      s += line(222, 330, 236, 330, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
-      s += line(442, 330, 456, 330, { stroke: "var(--ev-d)", sw: 1.4, dash: "3 2", arrow: `${id}-arr-d` });
-      s += line(716, 330, 730, 330, { stroke: "var(--ev-c)", sw: 1.4, arrow: `${id}-arr-c` });
-
-      // Bottom Control-before-wait Protocol Bar
-      s += nodeCard("cbw", 30, 438, 900, 68, { tone: "n", title: "Control-before-wait 协议：put_async + register_pending → ZMQ DataReady(DataRef v1) → Read/Wait → DataAck", sub1: "严格防止 Mooncake/NIXL 等信用制后端发生“发送端等完成而接收端未收元数据”死锁；DataRef.header main 已演进原生二进制 bytes" });
-
-      return s + "</svg>";
-    },
-  };
-
-  // 10. sglang-fullduplex
-  BLUEPRINTS["sglang-fullduplex"] = {
-    title: "图 11-1 · Full-Duplex 统一三层运行时（Graph → Persistent Session → SPG）与 response_id 打断 / 3 级提交",
-    badge: "全双工交互 · Ch 11",
-    nodes: [
-      { id: "ws", tag: "统一接口", title: "/v1/realtime WebSocket 双向通道", meta: "上行音视频 + 下行流式语音 + drop-oldest 进度回报", desc: "单一 <code>/v1/realtime</code> 协议同时承载 Native、Turn-Based 与 Cascaded；客户端持续上报 <code>response_id + played_time</code>（空缓冲静音不计入），经 <code>drop-oldest</code> 反馈边回传，永不死锁。" },
-      { id: "m-nat", tag: "模式 1 · Native", title: "Native Full-Duplex（MiniCPM-o 4.5 等）", meta: "1×H200: 8 并发 · 重叠恰当率 85.6% · 附和 96%", desc: "单 Graph Node 连续推进 <code>s(t)→s(t+1)</code>，抗附和（96%）与背景人声（84%）最强，但真实打断偏慢（1.61 s）且持续监听限制并发为 8；追赶基线须对齐 1 s 自然块节拍。" },
-      { id: "m-turn", tag: "模式 2 · Turn-Based", title: "Turn-Based Multimodal（Qwen3-Omni + VAD）", meta: "1×H200: 2 并发 · UTMOS 4.47 · 声线 83.6", desc: "<code>Runtime Turn Control</code> 在生成期持续接收音视频，端点信号触发 start/cancel；一体化音质与声线一致性最佳，但粗 VAD 遇旁人/背景人声即误中断（0%），单卡实时容量仅 2。" },
-      { id: "m-cas", tag: "模式 3 · Cascaded", title: "Cascaded（ASR → Qwen3.8-27B → TTS + Aligner）", meta: "1×H200: ≥16 并发 · 停止 0.17 s · 依据 87.2%", desc: "可插拔 Smart Turn v3 与异步慢思考工具旁路；回复事实依据（87.2%）、停止延迟（0.17 s）、漏读率（0.4%）与单卡容量（≥16 未饱和）全面领先，唯分句合成声线一致性较低（67.9）。" },
-      { id: "psess", tag: "会话中枢", title: "Persistent Session → SPG Model Execution", meta: "跨轮次 · 跨取消状态生命周期", desc: "将交互轮次、取消规则与会话上下文与底层 SPG 进程/GPU 拓扑解耦；单回复状态与全会话状态显式划分，送 TTS 前剥离 Emoji/Markdown/URL 并保留原文映射。" },
-      { id: "barge", tag: "机制 1 · 穿透打断", title: "response_id 穿透在途打断 + 时间解耦", meta: "cancel(response_id) · 级联推流限速领先 ~1 s", desc: "单纯清空队列拦不住刚弹出等待发布的在途 chunk；全链路绑定 <code>response_id</code> 后，路由层丢弃被取消 ID 的在途输出，播放器仅作废对应 ID 缓冲不误杀新回复。" },
-      { id: "c-t1", tag: "提交 Tier 1", title: "Qwen3-ForcedAligner-0.6B 词级强制对齐", meta: "独立 Worker · 精确截断已听文本前缀", desc: "对已完成合成的音频做词级时间戳对齐，结合客户端上报的 <code>played_time</code> 精确裁剪出用户真正听到的文本前缀写入历史。" },
-      { id: "c-t2", tag: "提交 Tier 2", title: "残句 ASR 口语单位匹配", meta: "如 \"3\" ≡ \"three\" 最长确认前缀", desc: "对尚未合成完就被打断的残句，直接调用级联自带 ASR 识别已送达音频，在口语单位层面比对确认已听前缀。" },
-      { id: "c-t3", tag: "提交 Tier 3", title: "粗粒度边界回退（明确区分 KV 状态）", meta: "服务端送达上限 / 最近完整句边界", desc: "无客户端报告时上限取服务端已送达进度，无对齐时退回最近完整句；明确区分「截断文本对话历史」≠「回滚原生全双工声学/KV 状态」。" },
-    ],
-    render(id) {
-      let s = svgOpen(id, 960, 525, this.title);
-      // Top Band: 3-Layer Runtime
-      s += band(16, 14, 928, 198, "SGLang-Omni 全双工三层统一运行时：/v1/realtime → Graph → Persistent Session → SPG", "c");
-      s += nodeCard("ws", 30, 42, 900, 46, { tone: "b", title: "统一 /v1/realtime WebSocket · 上行音视频 + 下行流式语音 + drop-oldest 播放进度反馈边" });
-
-      s += line(180, 88, 180, 102, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
-      s += line(480, 88, 480, 102, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
-      s += line(780, 88, 780, 102, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
-
-      s += nodeCard("m-nat", 30, 104, 286, 56, { tone: "a", title: "Native Full-Duplex (MiniCPM-o 4.5)", sub1: "8 并发 · 重叠 85.6% · 附和 96% · 停 1.61s" });
-      s += nodeCard("m-turn", 337, 104, 286, 56, { tone: "c", title: "Turn-Based (Qwen3-Omni + VAD)", sub1: "2 并发 · UTMOS 4.47 · 声线 83.6 · 停 0.25s" });
-      s += nodeCard("m-cas", 644, 104, 286, 56, { tone: "d", title: "Cascaded (ASR→27B→TTS+Aligner)", sub1: "≥16 并发 · 依据 87.2% · 停 0.17s · 漏 0.4%" });
-
-      s += nodeCard("psess", 30, 168, 900, 34, { tone: "n", title: "Persistent Session（跨轮次/跨取消状态 + 异步工具旁路）  ⟶  SPG Model Execution（多进程/GPU 拓扑）" });
-
-      // Bottom Left: response_id Barge-in & Dual Timeline
-      s += band(16, 228, 456, 282, "全链路 response_id 穿透在途打断 & 模型/播放时间解耦", "r");
-      s += `<g class="arch-node" data-node-id="barge" tabindex="0" role="button" aria-label="response_id 穿透在途打断">`;
-      s += box(30, 258, 428, 238, { fill: "var(--bg-panel)", stroke: "var(--danger)", sw: 1.3, rx: 8, cls: "node-box" });
-      s += txt(44, 279, "双时间轴：级联服务端限速领先实时 ~1.0 s，打断即作废未播缓冲", { size: 10.6, weight: 700, fill: "var(--text)" });
-
-      // Model Gen Time bar
-      s += txt(44, 314, "Model Gen", { size: 9.6, weight: 700, fill: "var(--text-muted)", mono: true });
-      s += box(116, 298, 178, 24, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", rx: 4 });
-      s += txt(205, 314, "resp#7 已听前缀", { size: 9.5, weight: 600, fill: "var(--ev-a)", anchor: "middle" });
-      s += box(294, 298, 96, 24, { fill: `url(#${id}-hatch)`, stroke: "var(--danger)", rx: 4 });
-      s += txt(342, 314, "在途/缓冲废除", { size: 9.2, weight: 700, fill: "var(--danger)", anchor: "middle" });
-      s += box(394, 298, 52, 24, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 4 });
-      s += txt(420, 314, "resp#8", { size: 9, weight: 700, fill: "var(--ev-b)", anchor: "middle", mono: true });
-
-      // Client Playback Time bar
-      s += txt(44, 362, "Playback", { size: 9.6, weight: 700, fill: "var(--text-muted)", mono: true });
-      s += box(116, 346, 178, 24, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", rx: 4 });
-      s += txt(205, 362, "真实已播放 (played_time)", { size: 9.4, weight: 600, fill: "var(--ev-a)", anchor: "middle" });
-      s += box(294, 346, 96, 24, { fill: "var(--bg-code)", stroke: "var(--border)", dash: "3 2", rx: 4 });
-      s += txt(342, 362, "未听静音/丢弃", { size: 9.2, fill: "var(--text-dim)", anchor: "middle" });
-
-      // Barge-in vertical line
-      s += line(294, 288, 294, 392, { stroke: "var(--danger)", sw: 2, dash: "4 2" });
-      s += pill(234, 394, 120, 20, "⚡ cancel(resp#7)", { fill: "rgba(248,81,73,0.16)", stroke: "var(--danger)", color: "var(--danger)", size: 9.5 });
-
-      // drop-oldest feedback note
-      s += box(44, 424, 400, 58, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(56, 444, "• 路由层按 response_id 丢弃在途块，播放器仅清 resp#7 不误杀 resp#8", { size: 9.8, fill: "var(--text)" });
-      s += txt(56, 464, "• 播放进度回传构成环路 → 边设 drop-oldest（新覆盖旧，永不死锁）", { size: 9.8, fill: "var(--ev-d)" });
-      s += `</g>`;
-
-      // Bottom Right: 3-Tier Playback-Aware Commit
-      s += band(488, 228, 456, 282, "3 级播放感知历史提交（Playback-Aware History Commit）", "a");
-      s += nodeCard("c-t1", 502, 258, 428, 68, { tone: "a", tag: "TIER 1 · 词级精确", title: "Qwen3-ForcedAligner-0.6B（独立 Worker）", sub1: "映射合成音频词时间戳 → 精确裁剪已听文本前缀" });
-      s += line(716, 326, 716, 342, { stroke: "var(--ev-d)", sw: 1.4, dash: "3 2", arrow: `${id}-arr-d` });
-      s += nodeCard("c-t2", 502, 344, 428, 68, { tone: "d", tag: "TIER 2 · 残句回退", title: "级联 ASR 口语单位匹配", sub1: "未合成完残句识别已送达音频，口语对齐 (\"3\" ≡ \"three\")" });
-      s += line(716, 412, 716, 428, { stroke: "var(--text-muted)", sw: 1.4, dash: "3 2", arrow: `${id}-arr-n` });
-      s += nodeCard("c-t3", 502, 430, 428, 68, { tone: "n", tag: "TIER 3 · 兜底边界", title: "服务端送达上限 / 最近完整句边界", sub1: "注：截断文本历史 ≠ 回滚原生全双工声学/KV 状态" });
-
-      return s + "</svg>";
-    },
-  };
+  function renderCausalSpecimen(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "spec-a") {
+      return guideFigure(id, stacked, "标本 A：Qwen3-Omni 流式音频请求解剖", [
+        [
+          "输入语音按 1280:1 压缩",
+          "5 秒 16 kHz 输入含 80,000 个采样点，",
+          "AuT 编码为 63 帧 12.5 Hz 连续特征。",
+          guideNode(0, 12, 174, "16 kHz · 80,000 点", "b") +
+            arr("M 177 28 H 204") +
+            guideNode(207, 12, 143, "AuT · 63 帧", "a") +
+            guideNote(175, 72, "输入压缩比 1280:1 · 连续特征占 252 KiB"),
+        ],
+        [
+          "Thinker 边理解边吐出文本",
+          "30B MoE 输出流式文本并留音视频隐状态；",
+          "纯文本问答可走捷径，跳过后续两阶段。",
+          guideNode(0, 26, 134, "Thinker 30B", "b") +
+            arr("M 137 42 H 158 V 20 H 180") +
+            arr("M 158 42 V 64 H 180") +
+            guideNode(183, 4, 167, "文本流直出客户端", "a") +
+            guideNode(183, 48, 167, "隐状态送下游 Talker", "d"),
+        ],
+        [
+          "Talker 异步分块生成码本",
+          "首块攒 4 帧即推下游，稳态 25 帧一组，",
+          "异步输出将步间气泡从 2.8 ms 压到 41 µs。",
+          guideNode(0, 12, 152, "Talker + 5L MTP", "d") +
+            arr("M 155 28 H 184") +
+            guideNode(187, 12, 163, "首块 4 帧 → 稳态 25", "a") +
+            guideNote(175, 72, "左上下文 25 帧 · 步间气泡仅 41 µs"),
+        ],
+        [
+          "Code2Wav 按 1920:1 还原波形",
+          "200M 卷积声码器把 12.5 Hz 码本还原成",
+          "24 kHz PCM，3 卡首包音频低至 121 ms。",
+          guideNode(0, 12, 130, "12.5 Hz RVQ", "b") +
+            arr("M 133 28 H 160") +
+            guideNode(163, 12, 187, "Code2Wav · 24 kHz", "a") +
+            guideNote(175, 72, "输出还原比 1920:1 · c=1 TTFP 121 ms"),
+        ],
+      ]);
+    }
+    if (tab === "spec-b") {
+      return guideFigure(id, stacked, "标本 B：HunyuanImage-3.0 跨范式图像生成解剖", [
+        [
+          "AR 阶段理解图文并写入 KV",
+          "自回归模型先做多模态语义理解，状态直接",
+          "留在分页 KV 块表，不降级成纯文字转述。",
+          guideNode(0, 12, 130, "图文提示输入", "") +
+            arr("M 133 28 H 160") +
+            guideNode(163, 12, 187, "AR 分页 KV 块表", "b") +
+            guideNote(175, 72, "无损保留多模态语义与视觉条件"),
+        ],
+        [
+          "按专用 Key 跨范式直传 KV",
+          "KV 管理器直接提取已完成块表，投递至",
+          "Diffusion 调度器托管的分页 KV 池中。",
+          guideNode(0, 12, 92, "AR 块表", "b") +
+            arr("M 95 28 H 116") +
+            guideNode(119, 12, 92, "KV Key", "d") +
+            arr("M 214 28 H 235") +
+            guideNode(238, 12, 112, "DiT 分页 KV", "a") +
+            guideNote(175, 72, "免连续内存拼接转储 · 跨范式无缝交接"),
+        ],
+        [
+          "单卡混批与多卡并行按需选路",
+          "吞吐优先用步级插队或 GCD 混合分辨率，",
+          "高分图低延迟则走 4 模多卡序列并行。",
+          guideNode(0, 12, 174, "Step CB / MixFusion", "a") +
+            guideNode(186, 12, 164, "4 模 Sequence Parallel", "b") +
+            guideNote(175, 72, "注：MixFusion 当前与 SP / Paged KV 互斥"),
+        ],
+        [
+          "两阶段异步泵隐藏大图拷贝",
+          "计算完成先发信号启动下个请求，后台流",
+          "异步把大于 1 MB 的图像写入共享内存。",
+          guideNode(0, 26, 130, "DiT + VAE 算完", "b") +
+            arr("M 133 42 H 154 V 20 H 176") +
+            arr("M 154 42 V 64 H 176") +
+            guideNode(179, 4, 171, "立即启动下个请求", "a") +
+            guideNode(179, 48, 171, "后台流写 /dev/shm", "d"),
+        ],
+      ]);
+    }
+    return guideFigure(id, stacked, "全书 8 条核心因果链总览 C1 到 C8", [
+      [
+        "C1–C2 · 声学膨胀与算力饥饿",
+        "C1 音频 3.6× 膨胀催生异步分块与扩容；",
+        "C2 轻量模型 27% 忙率催生 MPS 与单图。",
+        guideNode(0, 12, 168, "C1 3.6× → 异步分块", "d") +
+          guideNode(182, 12, 168, "C2 27%忙 → MPS单图", "a") +
+          guideNote(175, 72, "对应 Ch 01 / 04 / 08 / 10"),
+      ],
+      [
+        "C3–C4 · 逐拍耦合与跨段传张量",
+        "C3 逐拍反馈必须融合或同卡优先级流；",
+        "C4 异构大张量催生零拷贝与 AR→DiT KV。",
+        guideNode(0, 12, 168, "C3 逐拍反馈 → 融合", "a") +
+          guideNode(182, 12, 168, "C4 大张量 → 零拷贝", "b") +
+          guideNote(175, 72, "对应 Ch 03 / 08 / 09 / 10"),
+      ],
+      [
+        "C5–C6 · 扩散混批与长序列墙",
+        "C5 混合分辨率用 GCD 切块消除补零浪费；",
+        "C6 高分图 O(S²) 墙靠 4 模 SP 硬件重叠。",
+        guideNode(0, 12, 168, "C5 混分 → GCD 切块", "d") +
+          guideNode(182, 12, 168, "C6 长序列 → 4模 SP", "b") +
+          guideNote(175, 72, "对应 Ch 05 / 06 / 07"),
+      ],
+      [
+        "C7–C8 · 全双工与双框架取舍",
+        "C7 全双工靠 response_id 治理时间漂移；",
+        "C8 广度生态与单卡密度按场景选型。",
+        guideNode(0, 12, 168, "C7 打断 → 3级提交", "a") +
+          guideNode(182, 12, 168, "C8 生态 vs 单卡密度", "") +
+          guideNote(175, 72, "对应 Ch 02 / 03 / 11 / 12"),
+      ],
+    ]);
+  }
 
   // =========================================================================
-  // Mounting & Interactive Node Inspector
+  // 3. codec-dual-ar (Ch 01) — FIX P0-1 (Qwen3-Omni 545.4 vs 150.9!)
   // =========================================================================
-  function mountBlueprint(el, id, opts) {
+  function renderCodecDualAr(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "rvq") {
+      const txtW = Math.round((350 * 150.9) / 545.4);
+      return guideFigure(id, stacked, "RVQ 1920:1 压缩与 Qwen3-Omni 3.6 倍音频膨胀", [
+        [
+          "输出音频按 1920:1 离散化",
+          "24 kHz 连续波形每秒 24,000 个采样点，",
+          "编解码器压缩成 12.5 Hz，每帧 80 ms。",
+          guideNode(0, 12, 182, "24 kHz · 120,000 点", "b") +
+            arr("M 185 28 H 214") +
+            guideNode(217, 12, 133, "63 帧 / 5 秒", "a") +
+            guideNote(175, 72, "输出时间压缩比 1920:1（EnCodec 规格）"),
+        ],
+        [
+          "第 0 层管语义，残差层补音色",
+          "RVQ 第 0 层承载核心语义与主韵律，",
+          "后续残差层逐级补全音色、气息与细节。",
+          guideNode(0, 12, 154, "Layer 0 · 语义主干", "b") +
+            arr("M 157 28 H 182") +
+            guideNode(185, 12, 165, "L1..D-1 · 声学残差", "d") +
+            guideNote(175, 72, "层间不对称性决定大小模型分工"),
+        ],
+        [
+          "Qwen3-Omni 音频膨胀 3.6×",
+          "Qwen3-Omni 视频实测输出音频 545.4 步，",
+          "是文本 150.9 的 3.6 倍，占总延迟 70% 以上。",
+          guideNote(0, 15, "文本输出均值", "ev-b", "start", 13) +
+            guideNote(350, 15, "150.9 tok", "ev-b", "end", 13) +
+            box(0, 23, txtW, 13, { fill: "var(--ev-b)", stroke: "none", rx: 2 }) +
+            box(txtW + 3, 23, 350 - txtW - 3, 13, { fill: "var(--border)", stroke: "none", rx: 2 }) +
+            guideNote(0, 60, "Qwen3-Omni 音频输出均值", "ev-d", "start", 13) +
+            guideNote(350, 60, "545.4 tok (3.6×)", "ev-d", "end", 13) +
+            box(0, 68, 350, 13, { fill: "var(--ev-d)", stroke: "none", rx: 2 }),
+        ],
+      ]);
+    }
+    if (tab === "dualar") {
+      return guideFigure(id, stacked, "Fish Audio S2 Pro Dual AR 单循环嵌套架构", [
+        [
+          "Slow AR 沿时间轴走一步",
+          "Qwen3-4B 主干每帧只推进一步，产出语义",
+          "码本与隐状态，复用标准 Paged KV 与批调度。",
+          guideNode(0, 12, 188, "Qwen3-4B · Slow AR", "b") +
+            arr("M 191 28 H 218") +
+            guideNode(221, 12, 129, "L0 + hidden", "a") +
+            guideNote(175, 72, "沿时间轴推进 · 完整复用 RadixAttention"),
+        ],
+        [
+          "Fast AR 帧内串行补 9 层残差",
+          "400M 小解码器以 2 位置为前缀，帧内固定",
+          "跑 9 步，静态 KV 恒长为 11 且每帧清零。",
+          guideNode(0, 12, 76, "前缀 2", "b") +
+            arr("M 79 28 H 96") +
+            guideNode(99, 12, 134, "Fast AR × 9 步", "d") +
+            arr("M 236 28 H 253") +
+            guideNode(256, 12, 94, "KV 恒 11", "") +
+            guideNote(175, 72, "单循环内紧密嵌套 · 无跨进程通信"),
+        ],
+        [
+          "MCF 融合后送 EVA-GAN 出声",
+          "11 个向量逐元素相加作为下一帧输入，",
+          "声码器按约 48 ms/帧合成连续语音。",
+          guideNode(0, 12, 146, "11 向量逐元素相加", "a") +
+            arr("M 149 28 H 176") +
+            guideNode(179, 12, 171, "EVA-GAN (~48 ms/帧)", "a") +
+            guideNote(175, 72, "PR #153 可整段封入单 CUDA Graph"),
+        ],
+      ]);
+    }
+    return guideFigure(id, stacked, "Qwen3-Omni Thinker-Talker 双循环异步架构", [
+      [
+        "Thinker 主干完成全模态理解",
+        "30B MoE 消费音视频与文本，流式吐出",
+        "文本回答，同时保留音视频位中间层隐状态。",
+        guideNode(0, 12, 134, "AuT + SigLIP2", "") +
+          arr("M 137 28 H 164") +
+          guideNode(167, 12, 183, "Thinker 30B-A3B", "b") +
+          guideNote(175, 72, "支持 Paged KV + Prefix Cache 复用"),
+      ],
+      [
+        "双路投影兼顾字音与韵律",
+        "离散文本锚定字音防偏移并便于安全审核，",
+        "连续隐状态保留说话人语气与副语言信息。",
+        guideNode(0, 4, 162, "离散文本投影", "b") +
+          guideNode(188, 4, 162, "连续隐状态投影", "d") +
+          arr("M 81 38 V 47 H 146 V 53") +
+          arr("M 269 38 V 47 H 204 V 53") +
+          guideNode(54, 54, 242, "双路锚点送入 Talker", "a"),
+      ],
+      [
+        "Talker 独立异步带 5L MTP",
+        "3B Talker 持独立分页 KV 与批调度，",
+        "5L MTP 帧内补残差，末尾接 200M 声码器。",
+        guideNode(0, 12, 108, "Talker 3B", "b") +
+          arr("M 111 28 H 126") +
+          guideNode(129, 12, 92, "5L MTP", "d") +
+          arr("M 224 28 H 239") +
+          guideNode(242, 12, 108, "Code2Wav", "a") +
+          guideNote(175, 72, "双循环异步解耦 · 连续输入难用词表 Radix"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // 4. vllm-runtime-5layer (Ch 02)
+  // =========================================================================
+  function renderVllmRuntime(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "config") {
+      return guideFigure(id, stacked, "vLLM-Omni 5 层单向配置解析链路", [
+        [
+          "L1 拆分模型图与部署覆盖",
+          "废除旧 stage_args：PipelineConfig 管拓扑，",
+          "DeployConfig 只管卡号、副本数和连接器。",
+          guideNode(0, 12, 158, "PipelineConfig", "b") +
+            guideText(175, 34, "+", "text-muted", "middle", 17) +
+            guideNode(192, 12, 158, "DeployConfig", "d") +
+            guideNote(175, 72, "部署覆盖严禁篡改模型拓扑依赖图"),
+        ],
+        [
+          "L2 合并解析为强类型配置树",
+          "resolve_omni_config() 统一合并分阶段与",
+          "全局覆盖，按引擎类别生成强类型配置。",
+          guideNode(0, 12, 204, "resolve_omni_config()", "b") +
+            arr("M 207 28 H 232") +
+            guideNode(235, 12, 115, "强类型树", "a") +
+            guideNote(175, 72, "分阶段覆盖优先级高于全局默认项"),
+        ],
+        [
+          "L3–L4 冻结契约并规划副本启动",
+          "不可变信封核验拓扑一致后，展开为单副本",
+          "启动计划，集中处理设备锁与失败回滚。",
+          guideNode(0, 12, 146, "不可变拓扑信封", "") +
+            arr("M 149 28 H 176") +
+            guideNode(179, 12, 171, "ReplicaInitPlan", "d") +
+            guideNote(175, 72, "部分副本失败时整组干净回滚"),
+        ],
+        [
+          "L5 只在工作进程内物化引擎",
+          "底层 Vllm/Diffusion 配置只在所属进程构建，",
+          "确保跨进程控制面配置 100% 轻量可传。",
+          guideNode(0, 12, 156, "跨进程轻量配置", "b") +
+            arr("M 159 28 H 184") +
+            guideNode(187, 12, 163, "本地物化底层引擎", "a") +
+            guideNote(175, 72, "杜绝跨进程传递不可序列化重对象"),
+        ],
+      ]);
+    }
+    if (tab === "orch") {
+      return guideFigure(id, stacked, "vLLM-Omni 事件驱动 Orchestrator (PR #8675)", [
+        [
+          "废除 1 ms 轮询，默认事件唤醒",
+          "PR #8675 切换为事件驱动循环；控制面只管",
+          "跨阶段路由和状态机，绝不碰大张量字节。",
+          guideNode(0, 12, 134, "旧 1 ms 轮询", "d", { dash: "4 3" }) +
+            arr("M 137 28 H 164") +
+            guideNode(167, 12, 183, "事件驱动 Orchestrator", "a") +
+            guideNote(175, 72, "ORCH-INV：不介入 Stage 内 token 调度"),
+        ],
+        [
+          "按模态集合完成，纯文本直出",
+          "依据请求要求的输出模态集合判定结束；",
+          "纯文本请求直接返回，零下游槽位占用。",
+          guideNode(0, 26, 122, "Thinker 输出", "b") +
+            arr("M 125 42 H 146 V 20 H 168") +
+            arr("M 146 42 V 64 H 168") +
+            guideNode(171, 4, 179, "纯文本直出 (< 1 s)", "a") +
+            guideNode(171, 48, 179, "跳过 Talker / 声码器", "", { dash: "4 3" }),
+        ],
+        [
+          "占位预热与有界安全取消",
+          "异步分块启动时提交占位槽消除首包卡顿；",
+          "取消受 shield 保护，异常副本局部摘除。",
+          guideNode(0, 12, 162, "异步分块占位预热", "b") +
+            guideNode(182, 12, 168, "有界取消 + 单副本驱逐", "d") +
+            guideNote(175, 72, "asyncio.shield 防取消半截泄漏状态"),
+        ],
+      ]);
+    }
+    return guideFigure(id, stacked, "vLLM-Omni 4 类异构引擎与 V1 到 MRv2 演进", [
+      [
+        "MRv2 转正，移除历史 V1 Runner",
+        "自回归与生成引擎将张量态常驻 GPU 端，",
+        "减少每步主机同步，原生支撑全图捕获。",
+        guideNode(0, 12, 140, "旧 V1 (已移除)", "", { dash: "4 3" }) +
+          arr("M 143 28 H 170") +
+          guideNode(173, 12, 177, "MRv2 · GPU 常驻态", "a") +
+          guideNote(175, 72, "支持 FULL CUDA Graph + 异步输出"),
+      ],
+      [
+        "四类引擎按计算范式独立分工",
+        "自回归、声码生成、扩散与世界模型各配",
+        "专属调度器，不再强塞同一批处理模型。",
+        guideNode(0, 6, 168, "1 · AR 自回归", "b") +
+          guideNode(182, 6, 168, "2 · Generation 声码", "a") +
+          guideNode(0, 50, 168, "3 · Diffusion 扩散", "d") +
+          guideNode(182, 50, 168, "4 · AR-Diffusion", ""),
+      ],
+      [
+        "MRv2 演进须守住三条回归门禁",
+        "主线切换期曾记录启动报错、纯文本回退",
+        "与 MiniCPM 词错率异常，升级须做回归。",
+        guideNode(0, 12, 166, "启动 / 纯文本核验", "d") +
+          guideNode(184, 12, 166, "全双工词错率核验", "d") +
+          guideNote(175, 72, "生产升级前务必按目标模型全量验收"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // 5. vllm-pool-ar2dit-kv (Ch 03)
+  // =========================================================================
+  function renderVllmPoolKv(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "pool") {
+      return guideFigure(id, stacked, "StagePool 无共享副本池的扩容与容错", [
+        [
+          "副本之间无共享集合通信",
+          "每个副本自闭内部 TP/PP/EP 通信世界，",
+          "副本间零共享 NCCL，可按瓶颈自由增减。",
+          guideNode(0, 12, 108, "副本 0 (自闭)", "b") +
+            guideNode(121, 12, 108, "副本 1 (自闭)", "b") +
+            guideNode(242, 12, 108, "+ 副本 2", "a") +
+            guideNote(175, 72, "Ray 退居单副本启动器 · 无全局锁步"),
+        ],
+        [
+          "四级亲和优先路由",
+          "依次按会话粘性、请求绑定、CFG 继承和",
+          "负载均衡择优，确保长上下文不跨卡漂移。",
+          guideNode(0, 12, 74, "会话", "b") +
+            arr("M 76 28 H 89") +
+            guideNode(91, 12, 74, "请求", "b") +
+            arr("M 167 28 H 180") +
+            guideNode(182, 12, 74, "继承", "") +
+            arr("M 258 28 H 271") +
+            guideNode(273, 12, 77, "均衡", "a") +
+            guideNote(175, 72, "CFG 正负分支与语音请求稳锁同副本"),
+        ],
+        [
+          "单副本崩溃局部摘除，不连坐",
+          "单副本触发 EngineDeadError 时原地摘除，",
+          "其余健康副本持续接单，不重启整条流水线。",
+          guideNode(0, 4, 152, "故障副本 ✕", "d", { dash: "4 3" }) +
+            arr("M 155 20 H 184") +
+            guideNode(187, 4, 163, "evict_replica 摘除", "d") +
+            guideNode(0, 50, 350, "其余健康副本零中断继续服务", "a"),
+        ],
+      ]);
+    }
+    if (tab === "ar2dit") {
+      return guideFigure(id, stacked, "跨范式 AR 到 DiT 分页 KV 直传与 7 种连接器", [
+        [
+          "从 AR 块表直接提取分页 KV",
+          "HunyuanImage-3.0 理解图文后直接按块表",
+          "抽取 KV，同时兼容保留多模态伴随张量。",
+          guideNode(0, 12, 154, "AR 分页 KV 块表", "b") +
+            arr("M 157 28 H 184") +
+            guideNode(187, 12, 163, "按块提取 · 免拼接", "a") +
+            guideNote(175, 72, "无需先转储为整块连续大内存"),
+        ],
+        [
+          "七种连接器统一承载四类载荷",
+          "单机默认共享内存，跨机提供 Mooncake、",
+          "Mori、NIXL 与昇腾 Yuanrong 多路后端。",
+          guideNode(0, 12, 98, "SHM 单机", "a") +
+            guideNode(110, 12, 124, "Mooncake/Mori", "b") +
+            guideNode(246, 12, 104, "NIXL/昇腾", "d") +
+            guideNote(175, 72, "当前全线 D2H2D · SHM 5.49 / 0.53 ms"),
+        ],
+        [
+          "按专用 Key 直落扩散 KV 池",
+          "Diffusion 端拉取后直落调度器预留分页块，",
+          "直接参与去噪注意力，彻底打通两套范式。",
+          guideNode(0, 12, 134, "专用 KV Key", "d") +
+            arr("M 137 28 H 164") +
+            guideNode(167, 12, 183, "Diffusion 分页 KV 池", "a") +
+            guideNote(175, 72, "Qwen3-TTS 单卡融合吞吐横跨 1.20×–2.61×"),
+        ],
+      ]);
+    }
+    return guideFigure(id, stacked, "Session 控制分权与 VeRL-Omni 强化学习协同", [
+      [
+        "引擎态与会话态严格分权",
+        "底层引擎只管热 KV 块与计算，控制面持有",
+        "强类型会话态和轮次栅栏隔离旧轮残包。",
+        guideNode(0, 12, 174, "控制面：会话态 + 栅栏", "d") +
+          guideNode(188, 12, 162, "引擎：热 KV 块", "b") +
+          guideNote(175, 72, "Epoch / Turn Fence 拦截过期轮次输出"),
+      ],
+      [
+        "同一会话抽象支撑对话与具身",
+        "全双工语音用 open/signal/close 管理，",
+        "世界模型与 OpenPI 用长会话持续交互。",
+        guideNode(0, 12, 166, "Full-Duplex 语音", "a") +
+          guideNode(184, 12, 166, "世界模型 / OpenPI", "b") +
+          guideNote(175, 72, "统一生命周期接口 · 不为单业务写死"),
+      ],
+      [
+        "VeRL-Omni 打通训练与推理卡群",
+        "支持 Level-1 休眠唤醒、LoRA 热插拔与",
+        "原地 logprob 切换，训推共享集群零重启。",
+        guideNode(0, 12, 108, "Sleep/Wake", "d") +
+          guideNode(121, 12, 110, "LoRA 热插拔", "b") +
+          guideNode(244, 12, 106, "原地 logprob", "a") +
+          guideNote(175, 72, "支持 Collective RPC 同步更新权重"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // 6. qwen3-omni-6stack (Ch 04) — Accurate c=64 batched duty-cycle explanation!
+  // =========================================================================
+  function renderQwen3Omni6Stack(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "graph") {
+      return guideFigure(id, stacked, "Qwen3-Omni 差异化 CUDA Graph (L2) 设计", [
+        [
+          "三阶段计算形态不同，各自录图",
+          "Thinker 变长 MoE、Talker 嵌套小网、",
+          "Code2Wav 固定卷积，必须分阶段差异化录图。",
+          guideNode(0, 12, 108, "Thinker 外图", "b") +
+            guideNode(121, 12, 110, "Talker+编译", "d") +
+            guideNode(244, 12, 106, "声码形状桶", "a") +
+            guideNote(175, 72, "L2 单步把 c=64 吞吐拉升 +299%"),
+        ],
+        [
+          "Talker 关掉尾融合避开冲突",
+          "外层录主干 CUDA Graph，内层 5L Predictor",
+          "用固定形状编译并关闭 epilogue_fusion。",
+          guideNode(0, 12, 152, "外层 CUDAGraph", "b") +
+            arr("M 155 28 H 180") +
+            guideNode(183, 12, 167, "5L compile 无融合", "d") +
+            guideNote(175, 72, "配 reserved_blocks 防残差层抢占崩溃"),
+        ],
+        [
+          "声码器预算桶与 ROCm 护栏",
+          "按分块参数枚举形状桶并预建 Snake 缓存；",
+          "ROCm 强制回退 eager 绕过转置卷积缺陷。",
+          guideNode(0, 12, 184, "预建形状桶 + Snake", "a") +
+            guideNode(198, 12, 152, "ROCm 走 eager", "d") +
+            guideNote(175, 72, "c=64 RTF 1.15 → 0.59，首次快于实时"),
+        ],
+      ]);
+    }
+    if (tab === "async") {
+      return guideFigure(id, stacked, "Async Chunk 与 Async Output 消除 2.8 ms 气泡", [
+        [
+          "L3 异步分块打破全量屏障",
+          "下游提前占位预热，首块攒够 4 帧就出声，",
+          "c=64 首包音频延迟单步骤降 77%。",
+          guideNode(0, 12, 104, "Thinker 1步", "b") +
+            arr("M 107 28 H 122") +
+            guideNode(125, 12, 102, "首块 4 帧", "a") +
+            arr("M 230 28 H 245") +
+            guideNode(248, 12, 102, "流式出声", "a") +
+            guideNote(175, 72, "TTFP 2790 → 655 ms（c=1 低至 121 ms）"),
+        ],
+        [
+          "同步回传留下 2.8 ms 步间气泡",
+          "每步同步等待 D2H 会卡住整批 64 条请求，",
+          "串联在 8–11 ms 批步长间吃掉 ~25% 算力。",
+          guideNode(0, 12, 92, "步 k 计算", "b") +
+            guideNode(96, 12, 74, "2.8 ms", "d", { dash: "3 2" }) +
+            guideNode(174, 12, 96, "步 k+1", "b") +
+            guideNode(274, 12, 76, "2.8 ms", "d", { dash: "3 2" }) +
+            guideNote(175, 72, "c=64 整批同步空等 · RTF 停在 0.63"),
+        ],
+        [
+          "L4 异步输出把气泡压低 68×",
+          "环形槽加独立回传线程让拷贝与计算重叠，",
+          "步间间隙从 2.8 ms 压至 41 µs，RTF 0.47。",
+          guideNode(0, 12, 110, "步 k 计算", "a") +
+            box(113, 12, 6, 32, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
+            guideNode(122, 12, 110, "步 k+1", "a") +
+            box(235, 12, 6, 32, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
+            guideNode(244, 12, 106, "步 k+2", "a") +
+            guideNote(175, 72, "气泡 2.8 ms → 41 µs (−68×) · 吞吐 +22%"),
+        ],
+      ]);
+    }
+    const e2eW = Math.round((350 * 7.37) / 21.28);
+    return guideFigure(id, stacked, "L5 选择性副本扩容、L6 热路径清理与瓶颈回迁", [
+      [
+        "L5 按瓶颈 1:2 局部扩容",
+        "GPU 0 专跑 Thinker，GPU 1/2 扩两份 Talker",
+        "与声码器，c=64 吞吐达基线 5.42×。",
+        guideNode(0, 26, 134, "GPU0 Thinker", "b") +
+          arr("M 137 42 H 158 V 20 H 180") +
+          arr("M 158 42 V 64 H 180") +
+          guideNode(183, 4, 167, "GPU1 Talker+Wav", "a") +
+          guideNode(183, 48, 167, "GPU2 Talker+Wav", "a"),
+      ],
+      [
+        "L6 热路径消掉 O(L) 隐性开销",
+        "每步只传单行解码嵌入并剔除重复拼接，",
+        "长上下文单请求端到端延迟缩短 65.4%。",
+        guideNote(0, 15, "优化前长上下文 E2EL", "ev-b", "start", 13) +
+          guideNote(350, 15, "21.28 s", "ev-b", "end", 13) +
+          box(0, 23, 350, 13, { fill: "var(--ev-b)", stroke: "none", rx: 2 }) +
+          guideNote(0, 60, "L6 热路径清理后", "ev-a", "start", 13) +
+          guideNote(350, 60, "7.37 s (2.89×)", "ev-a", "end", 13) +
+          box(0, 68, e2eW, 13, { fill: "var(--ev-a)", stroke: "none", rx: 2 }) +
+          box(e2eW + 3, 68, 350 - e2eW - 3, 13, { fill: "var(--border)", stroke: "none", rx: 2 }),
+      ],
+      [
+        "警惕长输入下的瓶颈回迁",
+        "输入拉长至 2500 tok 且并发 32 时，单卡",
+        "Thinker 重新饱和，RTF 反弹至 0.732。",
+        guideNode(0, 12, 154, "长输入 2500 tok", "d") +
+          arr("M 157 28 H 184") +
+          guideNode(187, 12, 163, "单 Thinker 回迁堵死", "d") +
+          guideNote(175, 72, "副本配比须随输入输出比动态调整"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // 7. diffusion-cb-mixfusion (Ch 05) — FIX P1-2 (16.7% saved / +20.0% waste) & P2-2
+  // =========================================================================
+  function renderDiffusionMixFusion(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "req-batch") {
+      return guideFigure(id, stacked, "Request-Level Batching 队头阻塞机制", [
+        [
+          "兼容键要求总步数完全一致",
+          "RequestScheduler 把步数和分辨率写入兼容键，",
+          "队列遇到不同步数的请求就立即停止扫描。",
+          guideNode(0, 12, 108, "R0 · 50 步", "b") +
+            guideNode(121, 12, 110, "R1 · 20 步 ✕", "d") +
+            guideNode(244, 12, 106, "R2 被挡住", "", { dash: "4 3" }) +
+            guideNote(175, 72, "严格 FIFO 遇异构立即停扫 · 队头阻塞"),
+        ],
+        [
+          "中途到达的新请求只能干等",
+          "即使显卡还有显存和算力余量，新请求也",
+          "必须等到整批跑完 50 步才能进入下一轮。",
+          guideNode(0, 12, 226, "批 0 锁定运行 1..50 步", "b") +
+            guideNode(236, 12, 114, "新请求干等", "d", { dash: "4 3" }) +
+            guideNote(175, 72, "无法在去噪步边界插队 · 排队尾延迟高"),
+        ],
+        [
+          "强行补零并批浪费矩阵算力",
+          "按最大尺寸或最多步数补零拼成规则张量，",
+          "宝贵的矩阵算力白白消耗在无效零填充上。",
+          guideNote(0, 16, "有效像素计算", "ev-b", "start", 13) +
+            guideNote(350, 16, "无效补零浪费", "ev-d", "end", 13) +
+            box(0, 24, 210, 14, { fill: "var(--ev-b)", stroke: "none", rx: 2 }) +
+            box(214, 24, 136, 14, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
+            guideNote(175, 72, "需要将调度边界从整请求下沉到单步"),
+        ],
+      ]);
+    }
+    if (tab === "step-cb") {
+      return guideFigure(id, stacked, "Step-Level Continuous Batching 7 步动态插队", [
+        [
+          "Tick 1–3：步边界接新并融合前向",
+          "每步边界接纳新请求并编码，不同总步数与",
+          "当前步号的活跃请求合并做一次融合去噪。",
+          guideNode(0, 12, 102, "① 准入编码", "b") +
+            arr("M 105 28 H 120") +
+            guideNode(123, 12, 92, "② 组批", "") +
+            arr("M 218 28 H 233") +
+            guideNode(236, 12, 114, "③ 融合去噪", "a") +
+            guideNote(175, 72, "任意 step_index 均可同批前向"),
+        ],
+        [
+          "Tick 4–7：按请求隔离步进退休",
+          "按 request_id 切回噪声预测并独立更新状态，",
+          "终态请求即刻解码退休并失效缓存防泄漏。",
+          guideNode(0, 12, 74, "④ 切分", "b") +
+            arr("M 76 28 H 89") +
+            guideNode(91, 12, 74, "⑤ 步进", "") +
+            arr("M 167 28 H 180") +
+            guideNode(182, 12, 74, "⑥ 解码", "a") +
+            arr("M 258 28 H 271") +
+            guideNode(273, 12, 77, "⑦ 退休", "d") +
+            guideNote(175, 72, "私有状态严禁挂共享 Pipeline · 零污染"),
+        ],
+        [
+          "显存几乎零增量，吞吐翻倍",
+          "1×H100 512² 20 步实测，并发 1 升到 8",
+          "吞吐达 1.98×，显存仅增加 5 MiB。",
+          guideNode(0, 12, 166, "吞吐提升 1.98×", "a") +
+            guideNode(184, 12, 166, "显存仅 +5 MiB", "b") +
+            guideNote(175, 72, "55,147 → 55,152 MiB · 唯一契约清晰隔离"),
+        ],
+      ]);
+    }
+    const compactW = Math.round((350 * 10240) / 12288);
+    return guideFigure(id, stacked, "MixFusion 混合分辨率 GCD 零填充切块", [
+      [
+        "按最大公约数切成原生 3D 块",
+        "三图 4096、3072、3072 取公约数 1024，",
+        "零填充叠成 10 块，保留原生线性层契约。",
+        guideNode(0, 12, 124, "A · 4×1024", "b") +
+          guideNode(132, 12, 105, "B · 3×1024", "a") +
+          guideNode(245, 12, 105, "C · 3×1024", "a") +
+          guideNote(175, 72, "张量 [10, 1024, D] · 按真实网格算 2D RoPE"),
+      ],
+      [
+        "相比补零省去 16.7% 计算量",
+        "补零至 4096 共算 12,288（多出 +20.0% 浪费）；",
+        "GCD 只算 10,240 个有效 token，省去 16.7%。",
+        guideNote(0, 15, "补零 12,288", "text-muted", "start", 13) +
+          guideNote(350, 15, "+20.0% 额外浪费", "ev-d", "end", 13) +
+          box(0, 23, compactW, 13, { fill: "var(--ev-b)", stroke: "none", rx: 2 }) +
+          box(compactW + 3, 23, 350 - compactW - 3, 13, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
+          guideNote(0, 60, "MixFusion 10,240", "ev-a", "start", 13) +
+          guideNote(350, 60, "相对补零省 16.7%", "ev-a", "end", 13) +
+          box(0, 68, compactW, 13, { fill: "var(--ev-a)", stroke: "none", rx: 2 }),
+      ],
+      [
+        "互质分辨率触发预算门控拒入",
+        "混入 1328²（6889 与 1024 互质）公约数塌到 1，",
+        "总块数飙至 17,129，预算门控直接拒绝保稳态。",
+        guideNode(0, 12, 156, "1328² = 6889 互质", "d") +
+          arr("M 159 28 H 184") +
+          guideNode(187, 12, 163, "块数 > 128 · 拒入", "d") +
+          guideNote(175, 72, "门控边界：chunk ≥ 256 且 chunks ≤ 128"),
+      ],
+      [
+        "三路自适应 Attention 硬隔离",
+        "CUDA 走 Varlen，昇腾按图长分桶加直连快路，",
+        "H200 四图 11 块降 13.7%，910B1 混分降 5.8%。",
+        guideNode(0, 12, 112, "CUDA Varlen", "b") +
+          guideNode(122, 12, 114, "Ascend 分桶", "d") +
+          guideNode(246, 12, 104, "总长兜底", "") +
+          guideNote(175, 72, "H200 中位等待 14.33 → 0.63 s · PSNR 30.11 dB"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // 8. sp-cuda-vs-ascend (Ch 07) — FIX P0-4 (Ulysses=2+CFG=2 vs Wan2.2 USP2+HSDP!)
+  // =========================================================================
+  function renderSpCudaAscend(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "modes") {
+      return guideFigure(id, stacked, "Sequence Parallel 切分模式与准确实测口径", [
+        [
+          "Ulysses 换头换序列，合包减通信",
+          "All-to-All 把切分序列换成全序列加分头；",
+          "合包 QKV 把三次通信并成一次，UAA 免补零。",
+          guideNode(0, 12, 146, "[S/U, 全部头]", "b") +
+            arr("M 149 28 H 186") +
+            guideNode(189, 12, 161, "[全 S, H/U 头]", "a") +
+            guideNote(175, 72, "PACKED_QKV 3→1 · Z-Image 30 头免 Pad"),
+        ],
+        [
+          "Ring 轮转 KV，2D 兼容稀疏掩码",
+          "Ring 沿环轮转 K/V 并做 FP32 融合 LSE；",
+          "2D（U×A）全聚合 K/V 支撑稀疏全局注意力。",
+          guideNode(0, 12, 166, "Ring · 轮转 K/V", "b") +
+            guideNode(184, 12, 166, "2D U×A · 全聚合 KV", "d") +
+            guideNote(175, 72, "总并行度 sp = U × R × A（不同开三轴）"),
+        ],
+        [
+          "Ulysses=2 + CFG=2 提速达 4.54×",
+          "4×H100 Qwen-Image 1536² 用 Ulysses=2+CFG=2",
+          "降至 8.22 s（2.87×），叠 Cache-DiT 达 5.20 s。",
+          guideBarRow(2, "单卡基线", 1.0, "23.60 s", "b") +
+            guideBarRow(31, "U2 + CFG2", 8.22 / 23.6, "8.22 s · 2.87×", "a") +
+            guideBarRow(60, "+Cache-DiT", 5.2 / 23.6, "5.20 s · 4.54×", "a"),
+        ],
+        [
+          "Hybrid USP 实测 Wan2.2 提速 1.45×",
+          "内层 Ulysses 叠外层 Ring；2×H100 Wan2.2",
+          "采用 USP2 + HSDP，延迟从 26.20 降至 18.04 s。",
+          guideNode(0, 12, 108, "内 Ulysses", "b") +
+            arr("M 111 28 H 126") +
+            guideNode(129, 12, 100, "外 Ring", "a") +
+            arr("M 232 28 H 247") +
+            guideNode(250, 12, 100, "提速 1.45×", "a") +
+            guideNote(175, 72, "Wan2.2 USP2+HSDP：26.20 → 18.04 s"),
+        ],
+      ]);
+    }
+    if (tab === "cuda") {
+      return guideFigure(id, stacked, "CUDA 零 SM Copy-Engine 通信计算重叠", [
+        [
+          "对称内存消除编译图断裂",
+          "a2a_permute 借对称内存与 register_fake",
+          "声明假算子，让 torch.compile 零断裂直出视图。",
+          guideNode(0, 12, 148, "torch.compile", "b") +
+            arr("M 151 28 H 178") +
+            guideNode(181, 12, 169, "零拷贝对称工作区", "a") +
+            guideNote(175, 72, "面向均分头块 · 避免额外中间拷贝"),
+        ],
+        [
+          "专用 Copy Engine 搬运，零 SM 抢占",
+          "每 peer 独立流走硬件 DMA 搬运，绝不抢占",
+          "矩阵计算核，本卡行留在计算流防饿死。",
+          guideNote(0, 26, "Compute", "text-muted", "start", 13) +
+            guideNode(66, 6, 86, "Local", "b", { h: 28, size: 13 }) +
+            guideNode(158, 6, 92, "Attn C0", "a", { h: 28, size: 13 }) +
+            guideNode(256, 6, 94, "Attn C1", "a", { h: 28, size: 13 }) +
+            guideNote(0, 72, "CopyEng", "text-muted", "start", 13) +
+            guideNode(66, 52, 92, "DMA C0", "d", { h: 28, size: 13 }) +
+            guideNode(164, 52, 92, "DMA C1", "d", { h: 28, size: 13 }) +
+            guideNode(262, 52, 88, "Out C0", "d", { h: 28, size: 13 }) +
+            arr("M 146 50 L 166 36", "a") +
+            arr("M 244 50 L 264 36", "a"),
+        ],
+        [
+          "对称流原语同步，录图期自动关",
+          "读写 32 位流内存信号对称交接，首调跑",
+          "比特一致校验，进入 Graph Capture 自动停重叠。",
+          guideNode(0, 12, 154, "WriteValue32", "b") +
+            arr("M 157 28 H 184") +
+            guideNode(187, 12, 163, "WaitValue32", "a") +
+            guideNote(175, 72, "首调 VERDICTS 守卫 · 录图期自动禁用"),
+        ],
+      ]);
+    }
+    return guideFigure(id, stacked, "Ascend NPU 侧流 HCCL 非对称同步与异构分块", [
+      [
+        "去程发事件，回程必须 Work.wait()",
+        "NPU 事件看不到异步 HCCL；侧流回计算流",
+        "必须显式调 Work.wait()，否则读脏缓存出乱图。",
+        guideNode(0, 4, 114, "计算流", "b") +
+          arr("M 117 20 H 152", "b") +
+          guideNode(155, 4, 195, "去程 NPU Event → 侧流", "d") +
+          guideNode(0, 50, 114, "侧流 HCCL", "d") +
+          arr("M 117 66 H 152", "d") +
+          guideNode(155, 50, 195, "回程 Work.wait()! 防脏图", "d"),
+      ],
+      [
+        "异构头分块 [2, 10, 2] 藏住通信",
+        "把 56 头在 4 卡拆成小首块、大主体、小尾块：",
+        "首块快速起跑，主体算力彻底盖住大块通信。",
+        guideNode(0, 12, 74, "2H 首", "b") +
+          guideNode(82, 12, 186, "10H 主体计算藏通信", "a") +
+          guideNode(276, 12, 74, "2H 尾", "b") +
+          guideNote(175, 72, "单 peer < 3 MiB 自动跳过（避 ~0.2 ms 税）"),
+      ],
+      [
+        "Ascend A5 开重叠必选 AICPU 模式",
+        "A5 芯片必须配置 hccl_expansion_mode=2，",
+        "禁选模式 3 避免抢占向量核；对称内存限 eager。",
+        guideNode(0, 12, 168, "mode=2 AICPU ✓", "a") +
+          guideNode(182, 12, 168, "mode=3 AIV ✕", "d") +
+          guideNote(175, 72, "默认 auto 无需 cann-shmem 即可启重叠"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // 9. sglang-spg-4tier-comm (Ch 10)
+  // =========================================================================
+  function renderSglangSpgComm(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "spg") {
+      return guideFigure(id, stacked, "SGLang-Omni SPG 拓扑与 MPS+IPC 权重共享", [
+        [
+          "从三项可测特征推导进程拓扑",
+          "不把模块硬译成独立进程，而是量出同步",
+          "粒度、GPU 忙率和状态大小再定融合或复制。",
+          guideNode(0, 12, 156, "同步粒度 + 忙率", "d") +
+            arr("M 159 28 H 184") +
+            guideNode(187, 12, 163, "SPG 拓扑五元组", "b") +
+            guideNote(175, 72, "Coordinator 锁副本 · 1 GiB 整流驱逐"),
+        ],
+        [
+          "轻量语音模型 73% 时间在等 Host",
+          "Qwen3-TTS 1.7B 每步发 155 个小核，",
+          "c=16 下单实例 GPU 仅忙 27%（7.2/26.9 ms）。",
+          guideNote(0, 15, "GPU 有效计算 27%", "ev-a", "start", 13) +
+            guideNote(350, 15, "Host 发射空等 73%", "ev-d", "end", 13) +
+            box(0, 23, 95, 14, { fill: "var(--ev-a)", stroke: "none", rx: 2 }) +
+            box(98, 23, 252, 14, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 2, sw: 1 }) +
+            guideNote(175, 72, "盲目多卡拆分反增延迟，应先同卡填满"),
+        ],
+        [
+          "同卡 MPS + IPC 共享只读权重",
+          "同卡起 3 副本由 Leader 共享只读权重，",
+          "各自维持独立 KV，H200 吞吐提至 1.60×–2.05×。",
+          guideNode(0, 12, 122, "Leader 权重", "b") +
+            arr("M 125 28 H 152") +
+            guideNode(155, 12, 195, "3× 副本独立 KV 并发", "a") +
+            guideNote(175, 72, "Qwen3-TTS 1.60× · CosyVoice3 2.05×"),
+        ],
+      ]);
+    }
+    if (tab === "comm") {
+      return guideFigure(id, stacked, "SGLang-Omni 4 层放置感知零拷贝与 stranded_slots", [
+        [
+          "Tier 1–2：同进程引用与直连 IPC",
+          "同进程零序列化传对象引用；同卡跨进程传",
+          "CUDA IPC 句柄，二次导出受拒时自动降级。",
+          guideNode(0, 12, 166, "T1 对象引用 (0 拷贝)", "a") +
+            guideNode(184, 12, 166, "T2 Direct CUDA IPC", "b") +
+            guideNote(175, 72, "均无需 ACK · 节点内零主存往返"),
+        ],
+        [
+          "Tier 3：64 KiB 槽池与防 GPU UAF",
+          "跨卡用 512 MiB×2 连续槽加目标卡事件；",
+          "超时刻意滞留 stranded_slots，绝不复写防崩。",
+          guideNode(0, 12, 150, "64 KiB 连续槽池", "b") +
+            arr("M 153 28 H 178") +
+            guideNode(181, 12, 169, "stranded_slots 隔离", "d") +
+            guideNote(175, 72, "支持 MLA 分页 KV 直传与 <=16 KiB 聚包"),
+        ],
+        [
+          "Tier 4：无 etcd 跨节点 RDMA",
+          "MooncakeRelay 预注册内存池消去逐包税，",
+          "接收端单边读并每 1 ms 轮询通知释放信用。",
+          guideNode(0, 12, 152, "预注册 512M×2 池", "b") +
+            arr("M 155 28 H 180") +
+            guideNode(183, 12, 167, "单边 Read + Notify", "a") +
+            guideNote(175, 72, "P2PHANDSHAKE 点对点建连，无中心瓶颈"),
+        ],
+        [
+          "Control-before-wait 根除信用死锁",
+          "先经 ZMQ 推送句柄元数据再异步等确认，",
+          "防止发送端死等信用释放而接收端未见句柄。",
+          guideNode(0, 12, 92, "put_async", "b") +
+            arr("M 95 28 H 112") +
+            guideNode(115, 12, 126, "ZMQ DataReady", "a") +
+            arr("M 244 28 H 261") +
+            guideNode(264, 12, 86, "DataAck", "") +
+            guideNote(175, 72, "CommRouter 零开关自动路由全链路"),
+        ],
+      ]);
+    }
+    return guideFigure(id, stacked, "PR #153 Fish Audio S2 Pro Dual AR 统一单 CUDA Graph", [
+      [
+        "旧实现每帧 9 步图外开销巨大",
+        "原先仅录 Slow AR，采样与 Fast AR 9 步",
+        "留在图外逐拍同步，S2 Pro 仅 55.6 tok/s。",
+        guideNode(0, 12, 102, "Slow 录图", "b") +
+          arr("M 105 28 H 124") +
+          guideNode(127, 12, 223, "采样 + Fast 9 步 (图外同步)", "d") +
+          guideNote(175, 72, "每帧频繁 Host-Device 同步拖垮吞吐"),
+      ],
+      [
+        "延迟录图将三段封进单 CUDA Graph",
+        "靠 Deferred Capture、固定地址持久缓冲与",
+        "贪心采样，把 Slow+采样+Fast 9 步合为一图。",
+        guideNode(0, 12, 350, "Slow AR + Greedy + Fast AR 9 步 · 单图", "a") +
+          guideNote(175, 72, "Persistent Buffers 锁址 · 全程零图外同步"),
+      ],
+      [
+        "主干稳态吞吐从 55.6 跃至 126",
+        "阶段优化先达 88 tok/s（1.58×），统一单图",
+        "直冲 126 tok/s（2.27×，纯声学主干口径）。",
+        guideBarRow(2, "基线", 55.6 / 126, "55.6 tok/s", "b") +
+          guideBarRow(31, "阶段一", 88 / 126, "88.0 · 1.58×", "d") +
+          guideBarRow(60, "统一单图", 1.0, "126 · 2.27×", "a"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // 10. sglang-fullduplex (Ch 11)
+  // =========================================================================
+  function renderSglangFullDuplex(id, tab, stacked) {
+    const arr = (d, t) => guideArrow(id, d, t);
+    if (tab === "arch") {
+      return guideFigure(id, stacked, "Full-Duplex 统一三层架构 Graph 到 Session 到 SPG", [
+        [
+          "单一 /v1/realtime 承接三类范式",
+          "控制流图把原生全双工、VAD 轮次与级联",
+          "统一到同一双向协议，按场景指标切换。",
+          guideNode(0, 12, 108, "Native 8并发", "a") +
+            guideNode(121, 12, 108, "Turn 2并发", "b") +
+            guideNode(242, 12, 108, "级联 ≥16", "d") +
+            guideNote(175, 72, "单卡 H200 实时容量 · 统一上下双工流"),
+        ],
+        [
+          "Persistent Session 解耦状态与部署",
+          "跨轮次上下文、打断规则与慢思考工具旁路",
+          "收归持久会话层，与底层多卡 SPG 完全解耦。",
+          guideNode(0, 12, 102, "Graph 图", "b") +
+            arr("M 105 28 H 122") +
+            guideNode(125, 12, 118, "持久 Session", "a") +
+            arr("M 246 28 H 263") +
+            guideNode(266, 12, 84, "SPG 拓扑", "") +
+            guideNote(175, 72, "单回复状态与全会话状态显式分层"),
+        ],
+        [
+          "三路线各有主场，取舍清晰",
+          "原生抗附和 96%，Turn-Based 音质最高，",
+          "级联停声 0.17 s、依据 87.2% 且并发 ≥16。",
+          guideNode(0, 12, 108, "抗附和 96%", "a") +
+            guideNode(121, 12, 108, "UTMOS 4.47", "b") +
+            guideNode(242, 12, 108, "停声 0.17 s", "d") +
+            guideNote(175, 72, "级联漏读仅 0.4% · 可插拔 Smart Turn v3"),
+        ],
+      ]);
+    }
+    if (tab === "bargein") {
+      return guideFigure(id, stacked, "response_id 穿透打断与 drop-oldest 防死锁", [
+        [
+          "只清队列拦不住在途旧音频",
+          "用户开口打断瞬间，刚被弹出待发布的旧块",
+          "仍会混入新一轮回复，引发串音和错乱。",
+          guideNode(0, 12, 134, "在途旧块 #1", "d") +
+            arr("M 137 28 H 164", "d") +
+            guideNode(167, 12, 183, "混入新回复 #2 ✕", "d") +
+            guideNote(175, 72, "单纯清空队列存在固有竞态窗口"),
+        ],
+        [
+          "response_id 穿透全链路定点作废",
+          "每个数据块绑定回复编号，取消成持久规则：",
+          "路由丢弃旧编号，播放器只废旧缓冲不误杀。",
+          guideNode(0, 12, 102, "cancel(#1)", "d") +
+            arr("M 105 28 H 120") +
+            guideNode(123, 12, 102, "丢弃 #1", "") +
+            arr("M 228 28 H 243") +
+            guideNode(246, 12, 104, "放行 #2 ✓", "a") +
+            guideNote(175, 72, "级联限速超前 ~1 s · 兼顾流畅与快停"),
+        ],
+        [
+          "drop-oldest 反馈边破有环死锁",
+          "播放进度回传形成闭环有界队列；满载时",
+          "丢弃旧进度只留最新，从结构上根除死锁。",
+          guideNode(0, 12, 118, "播放进度上报", "b") +
+            arr("M 121 28 H 138") +
+            guideNode(141, 12, 104, "drop-oldest", "a") +
+            arr("M 248 28 H 265") +
+            guideNode(268, 12, 82, "会话层", "b") +
+            guideNote(175, 72, "空缓冲静音不计入真实 played_time"),
+        ],
+      ]);
+    }
+    return guideFigure(id, stacked, "3 级播放感知历史截断与 ForcedAligner", [
+      [
+        "用户听到的前缀 ≠ 生成全文",
+        "模型生成远快于播放；把没播完的全文写进",
+        "历史，下一轮模型会误以为自己已经说完。",
+        guideNote(0, 15, "用户真实听到的前缀", "ev-a", "start", 13) +
+          guideNote(350, 15, "已生成但未播 ✕", "ev-d", "end", 13) +
+          box(0, 23, 148, 14, { fill: "var(--ev-a)", stroke: "none", rx: 2 }) +
+          box(152, 23, 198, 14, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 2, sw: 1, dash: "4 2" }) +
+          guideNote(175, 72, "必须按 played_time 裁剪后再提交历史"),
+      ],
+      [
+        "Tier 1：ForcedAligner 词级对齐",
+        "对完整合成的音频由独立 0.6B 对齐模型标出",
+        "词级时间戳，精准截断用户真实听过的前缀。",
+        guideNode(0, 12, 124, "已合成音频", "b") +
+          arr("M 127 28 H 152") +
+          guideNode(155, 12, 195, "ForcedAligner-0.6B", "a") +
+          guideNote(175, 72, "独立 Worker 词级对齐 · 杜绝多轮幻觉"),
+      ],
+      [
+        "Tier 2：残句由 ASR 口语单位匹配",
+        "半句被打断未合完时，调用级联 ASR 识别",
+        "已播片段，按口语等价（3 ≡ three）确认前缀。",
+        guideNode(0, 12, 118, "未完残句", "b") +
+          arr("M 121 28 H 148") +
+          guideNode(151, 12, 199, "ASR 口语单位匹配", "a") +
+          guideNote(175, 72, "取最长确认前缀，平滑覆盖残句边界"),
+      ],
+      [
+        "Tier 3：边界回退，区分声学 KV",
+        "缺进度或对齐时退回送达上限或最近整句，",
+        "并明确「截断文本史」不等于回滚原生 KV。",
+        guideNode(0, 12, 166, "退回送达 / 整句边界", "d") +
+          guideNode(184, 12, 166, "文本史 ≠ 声学 KV", "") +
+          guideNote(175, 72, "原生全双工 KV 边界与文本历史严格区分"),
+      ],
+    ]);
+  }
+
+  // =========================================================================
+  // Registry of All 10 Guided Storyboard Blueprints (exact IDs & tab labels)
+  // =========================================================================
+  const BLUEPRINTS = {
+    "omni-landscape": {
+      title: "图 0-1 · 全模态推理全景：为何纯 LLM 失灵与双框架路线",
+      badge: "Ch 00",
+      guided: true,
+      tabs: [
+        {
+          id: "why",
+          label: "① 为什么纯 LLM 引擎失灵",
+          render: (id, stacked) => renderOmniLandscape(id, "why", stacked),
+          takeaway: "纯 LLM 引擎按单一节拍设计，遇到全模态的<b>异构步长、跨阶段张量与混合显存</b>时会互相拖累，催生了多阶段全模态推理框架。",
+        },
+        {
+          id: "vllm",
+          label: "② vLLM-Omni 广度路线",
+          render: (id, stacked) => renderOmniLandscape(id, "vllm", stacked),
+          takeaway: "<b>vLLM-Omni</b> 走广度与生态路线：覆盖 <b>5 类硬件、4 类引擎、79 条模型线</b>，在大型 Diffusion 并行、多机扩展与 RL 协同上布局完整。",
+        },
+        {
+          id: "sglang",
+          label: "③ SGLang-Omni 密度路线",
+          render: (id, stacked) => renderOmniLandscape(id, "sglang", stacked),
+          takeaway: "<b>SGLang-Omni</b> 走极致单卡密度路线：靠 <b>SPG 拓扑、四层零拷贝与 MPS 权重共享</b>，在 H200 18 项单卡基准中吞吐全部第一。",
+        },
+      ],
+    },
+    "causal-specimen": {
+      title: "图 0B-1 · 两个单请求解剖标本与 8 条核心因果链",
+      badge: "Ch 00B",
+      guided: true,
+      tabs: [
+        {
+          id: "spec-a",
+          label: "① 标本 A：Qwen3-Omni 音频流",
+          render: (id, stacked) => renderCausalSpecimen(id, "spec-a", stacked),
+          takeaway: "注意输入输出口径区分：输入 <b>AuT</b> 是 <b>16 kHz / 1280:1</b>（5 秒 80,000 采样点 → 63 帧），输出 <b>RVQ / Code2Wav</b> 才是 <b>24 kHz / 1920:1</b>。",
+        },
+        {
+          id: "spec-b",
+          label: "② 标本 B：HunyuanImage-3.0 跨范式",
+          render: (id, stacked) => renderCausalSpecimen(id, "spec-b", stacked),
+          takeaway: "跨范式请求用 <b>AR→DiT 分页 KV 直传</b>保留多模态语义，并用两阶段异步 D2H 泵隐藏大于 <b>1 MB</b> 图像的搬运延迟。",
+        },
+        {
+          id: "chains",
+          label: "③ 8 条因果链总览",
+          render: (id, stacked) => renderCausalSpecimen(id, "chains", stacked),
+          takeaway: "全书工程设计均收敛到 <b>C1–C8 八条因果链</b>：每项系统机制都直接回应一项可测量的硬件或模型物理约束。",
+        },
+      ],
+    },
+    "codec-dual-ar": {
+      title: "图 01-1 · RVQ 1920:1 压缩与两类主流语音生成架构",
+      badge: "Ch 01",
+      guided: true,
+      tabs: [
+        {
+          id: "rvq",
+          label: "① RVQ 1920:1 与 3.6× 膨胀",
+          render: (id, stacked) => renderCodecDualAr(id, "rvq", stacked),
+          takeaway: "在 <b>Qwen3-Omni</b> 视频基准实测中，输出音频均值 <b>545.4</b> 步是文本 <b>150.9</b> 的 <b>3.6×</b>，导致 Talker 合成占据 <b>70%–80%</b> 以上端到端延迟。",
+        },
+        {
+          id: "dualar",
+          label: "② Fish Audio S2 Pro Dual AR",
+          render: (id, stacked) => renderCodecDualAr(id, "dualar", stacked),
+          takeaway: "<b>Dual AR</b> 用「4B Slow AR 管时间 + 400M Fast AR 帧内补 9 层」单循环嵌套，静态 KV 恒为 <b>11</b>，天然适合单 CUDA Graph 捕获。",
+        },
+        {
+          id: "thinker-talker",
+          label: "③ Qwen3-Omni Thinker-Talker",
+          render: (id, stacked) => renderCodecDualAr(id, "thinker-talker", stacked),
+          takeaway: "<b>Thinker-Talker</b> 通过双路投影兼顾字音准确与韵律情感，但双循环异步解耦必须配合异步分块与局部扩容消除级联延迟。",
+        },
+      ],
+    },
+    "vllm-runtime-5layer": {
+      title: "图 02-1 · vLLM-Omni 配置解析、事件协调与引擎演进",
+      badge: "Ch 02",
+      guided: true,
+      tabs: [
+        {
+          id: "config",
+          label: "① 5 层配置解析链路",
+          render: (id, stacked) => renderVllmRuntime(id, "config", stacked),
+          takeaway: "vLLM-Omni 以单向 <b>5 层配置解析链</b>（<code>PipelineConfig + DeployConfig → resolve_omni_config()</code>）取代旧 <code>stage_args</code>，彻底隔离模型图与物理引擎物化。",
+        },
+        {
+          id: "orch",
+          label: "② 事件驱动 Orchestrator (PR #8675)",
+          render: (id, stacked) => renderVllmRuntime(id, "orch", stacked),
+          takeaway: "<b>PR #8675</b> 将 Orchestrator 升级为默认事件驱动：纯文本走捷径 <b>E2EL &lt; 1 s</b>，取消受 <code>asyncio.shield</code> 保护且单副本崩溃仅局部摘除。",
+        },
+        {
+          id: "engines",
+          label: "③ 4 类引擎与 V1→MRv2 演进",
+          render: (id, stacked) => renderVllmRuntime(id, "engines", stacked),
+          takeaway: "四类专职引擎覆盖 AR、声码、扩散与世界模型；<b>MRv2</b> 全面转正并移除 V1 Runner，上线前须对目标模型做好启动与词错率回归门禁。",
+        },
+      ],
+    },
+    "vllm-pool-ar2dit-kv": {
+      title: "图 03-1 · StagePool 副本池、跨范式 KV 直传与 Session 分权",
+      badge: "Ch 03",
+      guided: true,
+      tabs: [
+        {
+          id: "pool",
+          label: "① StagePool 无共享副本扩缩",
+          render: (id, stacked) => renderVllmPoolKv(id, "pool", stacked),
+          takeaway: "<b>StagePool</b> 让各副本自闭集合通信世界：支持按瓶颈 <b>1:2</b> 弹性加减，单副本报 <code>EngineDeadError</code> 时精准摘除不拖垮健康副本。",
+        },
+        {
+          id: "ar2dit",
+          label: "② 跨范式 AR→DiT Paged KV 直传",
+          render: (id, stacked) => renderVllmPoolKv(id, "ar2dit", stacked),
+          takeaway: "跨范式 <b>AR→DiT Paged KV</b> 绕过连续内存拼接直落扩散分页块；Qwen3-TTS 任务中单卡融合吞吐在 <code>C=1–64</code> 横跨 <b>1.20×–2.61×</b>。",
+        },
+        {
+          id: "session",
+          label: "③ Session 分权与 VeRL-Omni",
+          render: (id, stacked) => renderVllmPoolKv(id, "session", stacked),
+          takeaway: "<b>Session 分权 + VeRL-Omni</b> 将热 KV 块与轮次栅栏分离，凭借 <b>Level-1 Sleep/Wake</b> 与 <b>LoRA 热插拔</b>打通全模态交互与强化学习 Rollout。",
+        },
+      ],
+    },
+    "qwen3-omni-6stack": {
+      title: "图 04-1 · Qwen3-Omni 三阶段六层优化递进复盘",
+      badge: "Ch 04",
+      guided: true,
+      tabs: [
+        {
+          id: "graph",
+          label: "① 差异化 CUDA Graph (不冲突)",
+          render: (id, stacked) => renderQwen3Omni6Stack(id, "graph", stacked),
+          takeaway: "差异化 <b>CUDA Graph（L2）</b>是单步吞吐涨幅最大的一层：<code>c=64</code> 吞吐从 <b>2.16 跃至 8.60 req/s（+299%）</b>，RTF 从 <b>1.15</b> 首降至 <b>0.59</b>。",
+        },
+        {
+          id: "async",
+          label: "② Async Chunk + Async Output (2.8ms→41µs)",
+          render: (id, stacked) => renderQwen3Omni6Stack(id, "async", stacked),
+          takeaway: "<b>Async Chunk + Async Output</b> 将 <code>c=64</code> 首包延迟从 <b>5884 压至 631 ms（−89.3%）</b>，步间气泡缩低 <b>68×</b> 至 <b>41 µs</b>，RTF 降至 <b>0.47</b>。",
+        },
+        {
+          id: "scale",
+          label: "③ 选择性副本与瓶颈回迁 (c=64 5.4×)",
+          render: (id, stacked) => renderQwen3Omni6Stack(id, "scale", stacked),
+          takeaway: "6 层叠加把 <code>c=64</code> 吞吐推至 <b>11.7 req/s（5.42×）</b>、长上下文提速 <b>2.89×</b>；但 <b>2500 tok</b> 长提示下瓶颈会回迁到单卡 Thinker（RTF <b>0.732</b>）。",
+        },
+      ],
+    },
+    "diffusion-cb-mixfusion": {
+      title: "图 05-1 · Diffusion 步级连续批处理与 MixFusion 零填充切块",
+      badge: "Ch 05–06",
+      guided: true,
+      tabs: [
+        {
+          id: "req-batch",
+          label: "① Request Batch 队头阻塞",
+          render: (id, stacked) => renderDiffusionMixFusion(id, "req-batch", stacked),
+          takeaway: "整请求批处理的兼容键要求<b>总步数与分辨率完全一致</b>，在异构并发流量下极易触发 FIFO 队头阻塞与无效补零浪费。",
+        },
+        {
+          id: "step-cb",
+          label: "② Step CB 7 步动态插队",
+          render: (id, stacked) => renderDiffusionMixFusion(id, "step-cb", stacked),
+          takeaway: "<b>StepScheduler</b> 在每个去噪步边界接新、融合前向并独立退休，1×H100 512² 并发 1→8 实现 <b>1.98×</b> 吞吐且显存仅增 <b>5 MiB</b>。",
+        },
+        {
+          id: "mixfusion",
+          label: "③ MixFusion GCD 零填充切块",
+          render: (id, stacked) => renderDiffusionMixFusion(id, "mixfusion", stacked),
+          takeaway: "3 图 <b>10,240 vs 12,288</b> 相对补零省去 <b>16.7%</b> 算力（避免 <b>+20.0%</b> 无效计算）；4 图 H200（<b>11 块</b>）单步降 <b>13.7%</b>，等待 <b>14.33→0.63 s</b>。",
+        },
+      ],
+    },
+    "sp-cuda-vs-ascend": {
+      title: "图 07-1 · Sequence Parallel 切分与 CUDA / Ascend 底层重叠",
+      badge: "Ch 07",
+      guided: true,
+      tabs: [
+        {
+          id: "modes",
+          label: "① Ulysses / Ring / 2D 切分",
+          render: (id, stacked) => renderSpCudaAscend(id, "modes", stacked),
+          takeaway: "注意拓扑与基准口径：<b>4×H100 1536² 的 2.87× / 4.54×</b> 是 <b>Ulysses=2 + CFG=2（+Cache-DiT）</b>，而 <b>Hybrid USP（Wan2.2 USP2+HSDP）</b> 实测为 <b>1.45×</b>。",
+        },
+        {
+          id: "cuda",
+          label: "② CUDA 零 SM Copy-Engine 重叠",
+          render: (id, stacked) => renderSpCudaAscend(id, "cuda", stacked),
+          takeaway: "CUDA <b>CEOverlapUlysses</b> 借专用硬件 Copy Engine 与 32 位对称流信号实现<b>零 SM 抢占</b>的通信重叠，进入 Graph Capture 时自动关闭。",
+        },
+        {
+          id: "ascend",
+          label: "③ Ascend NPU 侧流 HCCL 非对称同步",
+          render: (id, stacked) => renderSpCudaAscend(id, "ascend", stacked),
+          takeaway: "昇腾 <b>NPUOverlapUlysses</b> 必须恪守<b>去程 NPU Event、回程 Work.wait()</b> 非对称同步，配合 <b>[2,10,2]</b> 异构分块与 <b>&lt; 3 MiB</b> 跳过门槛。",
+        },
+      ],
+    },
+    "sglang-spg-4tier-comm": {
+      title: "图 10-1 · SGLang-Omni SPG 拓扑、4 层零拷贝与 Dual AR 单图",
+      badge: "Ch 10",
+      guided: true,
+      tabs: [
+        {
+          id: "spg",
+          label: "① SPG 三层拓扑与 MPS+IPC 权重共享",
+          render: (id, stacked) => renderSglangSpgComm(id, "spg", stacked),
+          takeaway: "<b>SPG + 同卡 MPS/IPC</b> 专治轻量模型 <b>27% GPU-busy</b> 发射瓶颈：只存一份权重并发 3 副本，H200 吞吐达 <b>1.60×</b>（Qwen3-TTS）/ <b>2.05×</b>（CosyVoice3）。",
+        },
+        {
+          id: "comm",
+          label: "② 4 层放置感知零拷贝与 stranded_slots",
+          render: (id, stacked) => renderSglangSpgComm(id, "comm", stacked),
+          takeaway: "<b>CommRouter 4 层数据面</b>零开关按距离降级，靠 <b>stranded_slots</b> 杜绝 GPU 悬垂写，靠 <b>Control-before-wait</b> 消除信用池死锁。",
+        },
+        {
+          id: "pr153",
+          label: "③ PR #153 Dual AR 统一单 CUDA Graph",
+          render: (id, stacked) => renderSglangSpgComm(id, "pr153", stacked),
+          takeaway: "<b>PR #153</b> 以延迟捕获与固定缓冲将 Slow + Greedy + Fast 9 步合入单张 CUDA Graph，S2 Pro 声学主干吞吐从 <b>55.6</b> 跃至 <b>126 tok/s（2.27×）</b>。",
+        },
+      ],
+    },
+    "sglang-fullduplex": {
+      title: "图 11-1 · Full-Duplex 统一三层运行时、穿透打断与 3 级提交",
+      badge: "Ch 11",
+      guided: true,
+      tabs: [
+        {
+          id: "arch",
+          label: "① Graph→Session→SPG 统一三范式",
+          render: (id, stacked) => renderSglangFullDuplex(id, "arch", stacked),
+          takeaway: "<b>Graph → Persistent Session → SPG</b> 用一套 <code>/v1/realtime</code> 统一三类交互：原生抗附和 <b>96%</b>，级联停声 <b>0.17 s</b> 且 H200 容量 <b>≥16</b>。",
+        },
+        {
+          id: "bargein",
+          label: "② response_id 穿透打断与 drop-oldest",
+          render: (id, stacked) => renderSglangFullDuplex(id, "bargein", stacked),
+          takeaway: "全链路 <b>response_id</b> 穿透取消彻底拦截在途旧包串音，<b>drop-oldest</b> 播放进度反馈边从拓扑结构上消灭闭环死锁。",
+        },
+        {
+          id: "commit",
+          label: "③ 3 级播放感知历史截断 (ForcedAligner)",
+          render: (id, stacked) => renderSglangFullDuplex(id, "commit", stacked),
+          takeaway: "<b>3 级播放感知提交（ForcedAligner → ASR 口语匹配 → 边界回退）</b>确保写进对话历史的永远是用户真实听到的前缀。",
+        },
+      ],
+    },
+  };
+
+  // =========================================================================
+  // Interactive Guided Blueprint Mounter (ResizeObserver + Lightbox + Tabs)
+  // =========================================================================
+  function createInteractiveBlueprint(host, def, id, opts) {
     ensureStyles();
-    const def = BLUEPRINTS[id];
-    if (!def || !el) return false;
 
-    const svgMarkup = def.render(id);
-    const defaultNode = def.nodes[0];
-
-    el.innerHTML = `
-      <div class="omni-arch-card" data-arch-rendered="${esc(id)}">
-        <div class="omni-arch-bar">
-          <div class="omni-arch-head">
-            <span class="omni-arch-badge">${esc(def.badge || "精绘蓝图")}</span>
-            <span class="omni-arch-title">${esc(def.title)}</span>
-          </div>
-          <div class="omni-arch-actions">
-            <span class="omni-arch-hint">点击图中模块查看细节</span>
-            <button type="button" class="omni-arch-zoom" data-arch-zoom="1">⤢ 放大查看</button>
-          </div>
-        </div>
-        <div class="omni-arch-canvas">${svgMarkup}</div>
-        <div class="omni-arch-inspector" aria-live="polite">
-          <div class="omni-arch-insp-top">
-            <span class="omni-arch-insp-tag" data-insp-tag></span>
-            <span class="omni-arch-insp-name" data-insp-name></span>
-            <span class="omni-arch-insp-meta" data-insp-meta></span>
-          </div>
-          <div class="omni-arch-insp-desc" data-insp-desc></div>
-          <div class="omni-arch-pills">
-            ${def.nodes
-              .map(
-                (n, idx) =>
-                  `<button type="button" class="omni-arch-pill${idx === 0 ? " active" : ""}" data-pill-id="${esc(n.id)}">${esc(n.tag)}</button>`
-              )
-              .join("")}
-          </div>
-        </div>
-      </div>
-    `;
-
-    const nodeMap = new Map(def.nodes.map((n) => [n.id, n]));
-    const tagEl = el.querySelector("[data-insp-tag]");
-    const nameEl = el.querySelector("[data-insp-name]");
-    const metaEl = el.querySelector("[data-insp-meta]");
-    const descEl = el.querySelector("[data-insp-desc]");
-
-    function selectNode(nid) {
-      const info = nodeMap.get(nid) || defaultNode;
-      if (!info) return;
-      tagEl.textContent = info.tag;
-      nameEl.textContent = info.title;
-      metaEl.textContent = info.meta || "";
-      descEl.innerHTML = info.desc;
-      el.querySelectorAll(".arch-node").forEach((g) => {
-        g.classList.toggle("is-selected", g.dataset.nodeId === info.id);
-      });
-      el.querySelectorAll(".omni-arch-pill").forEach((b) => {
-        b.classList.toggle("active", b.dataset.pillId === info.id);
-      });
+    // Clean up any previous observer if remounted
+    if (host._archRO) {
+      try {
+        host._archRO.disconnect();
+      } catch (_) {}
+      host._archRO = null;
     }
 
-    el.querySelectorAll(".arch-node").forEach((g) => {
-      g.addEventListener("click", () => selectNode(g.dataset.nodeId));
-      g.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          selectNode(g.dataset.nodeId);
-        }
+    const insideMermaidCard = Boolean(host.closest && host.closest(".mermaid-card"));
+    if (insideMermaidCard) {
+      host.closest(".mermaid-card").classList.add("chapter-guide");
+    }
+
+    let activeTab = def.tabs[0].id;
+    const tabsHtml =
+      def.tabs.length > 1
+        ? `<div class="arch-tabs" role="tablist">${def.tabs
+            .map(
+              (t, i) =>
+                `<button type="button" class="arch-tab${i === 0 ? " active" : ""}" data-arch-tab="${esc(t.id)}" role="tab" aria-selected="${i === 0 ? "true" : "false"}">${esc(t.label)}</button>`
+            )
+            .join("")}</div>`
+        : "";
+
+    if (insideMermaidCard) {
+      host.classList.add("arch-svg-host");
+      host.innerHTML = `${tabsHtml}<div class="arch-canvas"></div><div class="arch-takeaway"></div>`;
+    } else {
+      host.innerHTML = `
+        <div class="omni-arch-card chapter-guide" data-arch-rendered="${esc(id)}">
+          <div class="arch-header">
+            <span class="arch-card-title">${esc(def.title)}</span>
+            <div class="arch-actions">
+              <button type="button" class="arch-zoom-btn" data-arch-zoom="1">放大 / 导出 SVG</button>
+            </div>
+          </div>
+          <div class="arch-svg-host">
+            ${tabsHtml}
+            <div class="arch-canvas"></div>
+            <div class="arch-takeaway"></div>
+          </div>
+        </div>
+      `;
+    }
+
+    const canvas = host.querySelector(".arch-canvas");
+    const takeaway = host.querySelector(".arch-takeaway");
+    let stacked = canvas.clientWidth > 0 ? canvas.clientWidth < 670 : false;
+
+    const draw = (animate) => {
+      const tab = def.tabs.find((t) => t.id === activeTab) || def.tabs[0];
+      canvas.classList.remove("is-switching");
+      canvas.innerHTML = tab.render(id, stacked);
+      takeaway.innerHTML = tab.takeaway;
+      if (animate) {
+        void canvas.offsetWidth;
+        canvas.classList.add("is-switching");
+      }
+      host.querySelectorAll("[data-arch-tab]").forEach((btn) => {
+        const isAct = btn.dataset.archTab === activeTab;
+        btn.classList.toggle("active", isAct);
+        btn.setAttribute("aria-selected", String(isAct));
+      });
+    };
+
+    host.querySelectorAll("[data-arch-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.archTab === activeTab) return;
+        activeTab = btn.dataset.archTab;
+        draw(true);
       });
     });
-    el.querySelectorAll(".omni-arch-pill").forEach((btn) => {
-      btn.addEventListener("click", () => selectNode(btn.dataset.pillId));
-    });
 
-    const zoomBtn = el.querySelector("[data-arch-zoom]");
+    const zoomBtn = host.querySelector("[data-arch-zoom]");
     if (zoomBtn) {
       zoomBtn.addEventListener("click", () => {
-        const svgEl = el.querySelector("svg.arch-svg");
-        const markup = svgEl ? svgEl.outerHTML : svgMarkup;
+        const tab = def.tabs.find((t) => t.id === activeTab) || def.tabs[0];
+        const svgEl = canvas.querySelector("svg.arch-svg");
+        const svgMarkup = svgEl ? svgEl.outerHTML : tab.render(id, false);
+        const lbTitle = `${def.title} — ${tab.label}`;
         if (opts && typeof opts.openLightbox === "function") {
-          opts.openLightbox(markup, def.title);
+          opts.openLightbox(svgMarkup, lbTitle);
         }
       });
     }
 
-    selectNode(defaultNode.id);
+    if (def.guided && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(([entry]) => {
+        const width = entry.contentRect.width;
+        if (!width || (width < 670) === stacked) return;
+        stacked = width < 670;
+        draw(false);
+      });
+      ro.observe(canvas);
+      host._archRO = ro;
+    }
+
+    draw(false);
     return true;
+  }
+
+  function mountBlueprint(host, id, opts) {
+    const def = BLUEPRINTS[id];
+    if (!def || !host) return false;
+    return createInteractiveBlueprint(host, def, id, opts);
   }
 
   window.OMNI_ARCH_DIAGRAMS = {
     ids: Object.keys(BLUEPRINTS),
     has: (id) => Object.prototype.hasOwnProperty.call(BLUEPRINTS, id),
-    meta: (id) => (BLUEPRINTS[id] ? { title: BLUEPRINTS[id].title, badge: BLUEPRINTS[id].badge } : null),
+    meta: (id) =>
+      BLUEPRINTS[id]
+        ? {
+            title: BLUEPRINTS[id].title,
+            badge: BLUEPRINTS[id].badge,
+            guided: Boolean(BLUEPRINTS[id].guided),
+          }
+        : null,
     mount: mountBlueprint,
     mountAll(root, opts) {
       if (!root) return;
@@ -1153,7 +1820,7 @@
         if (this.has(id)) {
           if (mountBlueprint(host, id, opts)) host.dataset.archMounted = "1";
         } else {
-          host.innerHTML = `<div class="omni-arch-inspector" style="border-left-color:var(--danger);color:var(--danger)">未找到架构蓝图: <code>${esc(id)}</code></div>`;
+          host.innerHTML = `<div class="arch-takeaway" style="color:var(--danger)">未找到架构蓝图：<code>${esc(id)}</code></div>`;
         }
       });
     },

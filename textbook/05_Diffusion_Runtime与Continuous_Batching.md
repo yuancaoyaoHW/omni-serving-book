@@ -1,40 +1,41 @@
 # 第 05 章：Diffusion Runtime 与 Continuous Batching
 
-> **导读定位**：前两章（[第 03 章](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)、[第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md)）聚焦于以 AR Thinker/Talker 与流式声码器为中心的自回归流水线。当推理负载转向图像、视频与世界模型生成的 **Diffusion / Flow-Matching** 阶段时，核心计算结构从“逐 Token 变长解码”彻底切换为“多步固定迭代去噪”。本章深度解剖 vLLM-Omni 的 **Diffusion Runtime** 进程分层、策略-执行契约与两阶段异步输出，并进一步展开 **Diffusion Continuous Batching**（统一四象限模式、4 方法步级状态机与 7 步 Tick 动态插队循环），为下一章的 [第 06 章 MixFusion 混合分辨率批处理](./06_MixFusion混合分辨率批处理原理与实测.md) 与 [第 07 章 Diffusion Sequence Parallel](./07_Diffusion_Sequence_Parallel与异构硬件实现.md) 奠定完整的运行时骨架。
->
-> **证据分级约定**（贯穿全书）：`[A]` 官方源码/配置/API 文档直接证实；`[B]` 官方论文/博客/设计文档证实；`[C]` 社区/基准对比或学术参考；`[D]` 第一性原理工程推导；`[U]` 未公开/演进中/缺失信息（严禁编造）。
+## 1. 为什么文生图不能套用 LLM 批处理？新请求怎样在去噪步间“插队”？
 
----
+**AR 文本每步只吐 1 个新 token，而扩散模型每步要对整张画布重跑一次完整去噪；只要把调度原子从“整条请求”切细到“单个去噪步”，新请求就能在数百毫秒的步边界无缝插队、先做完的短步请求也能当拍释放显存。** `[B][D]`
 
-> **系统定位锚（Macro ↔ Micro）**
-> - **全栈坐标与上下游**：`L2 · vLLM-Omni 运行时与 Diffusion` · 上游 [02 Stage Graph 范式](./02_vLLM-Omni演进与Stage_Graph范式.md) · [03 副本池与跨 Stage 传输](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) → **本章** → 下游 [06 MixFusion 混合分辨率批处理](./06_MixFusion混合分辨率批处理原理与实测.md) · [07 Diffusion SP 与异构硬件](./07_Diffusion_Sequence_Parallel与异构硬件实现.md)
-> - **服务的因果主链**：扩散多步去噪的高排队等待 → 统一 `step_execution × max_num_seqs` 四象限与 7 步 Tick 步间插队；多卡同步 D2H/SHM 气泡 → `mp` 两阶段异步输出重叠（`COMPUTE_DONE` / `OUTPUT_READY`）
-> - **端到端实测锚点**：Qwen-Image `512²`/20-step（1×H100）开启 step-exec 从 $C=1\to 8$ 实现 **`1.98×`** 吞吐增长（`0.412 → 0.816 req/s`）且峰值显存几乎零膨胀（`55,147 → 55,152 MiB`）`[B]`；HunyuanImage-3.0（TP4）启用 `mp` 异步 D2H/SHM 输出使 `768×768` QPS 提升 **`+1.95%`**、`1024×1024` 提升 **`+0.60%`** `[B]`
-> - **反事实雪崩（缺省/写坏后果）**：若 Scheduler 持有模型张量或在终止请求时未失效缓存 `InputBatch`，高并发取消与步间插队将引发持久显存泄漏与张量串扰；若在 Ascend NPU `mp` 模式下沿用 15 s 普通关停宽限期，底层运行时未完成清理即遭强杀；若忽略 `attention_schedule` 来源位误合批，显式步数校验逻辑会被静默绕过
+**盯住三张错峰涌入的生图请求。** 一张 H100 上正在跑 `Req-A`（20 步），走到第 10 步时，队列里突然来了 `Req-B`（30 步）和 `Req-C`（12 步）：
+- **按整请求批处理（Request Batch）**：`Req-B` 与 `Req-C` 必须干等 `Req-A` 走完剩下 10 步和 VAE 解码；更糟的是，不同总步数无法合批，FIFO 队首直接把后面全部堵死 `[B]`；
+- **按单去噪步调度（Step-Level CB）**：Tick 10 步边界一到，`Req-B` 与 `Req-C` 立刻插队进当前 DiT 大矩阵乘；Tick 19 `Req-A` 先收工退出释放槽位；Tick 21 `Req-C` 提前交卷，全程无需等 `Req-B` 走完 30 步！在 1×H100 Qwen-Image `512²`/20-step 实测中，这一改动让吞吐翻到 **`1.98×`**（`0.412 → 0.816 req/s`），而峰值显存几乎零膨胀（仅 **`+5 MiB`**）`[B]`！
 
----
+先通过下方交互式分镜蓝图，一屏看清 **Request Batch 队头阻塞、Step CB 7 步动态插队与下一章 MixFusion 切块** 的递进关系：
 
-## 1. 本章技术目标与 60 秒速查卡
+```arch:diffusion-cb-mixfusion
+```
 
-读完本章后，你将能够：
+<details class="ch02-note">
+<summary>本章定位、系统坐标与 60 秒 Diffusion Runtime 速查卡</summary>
 
-1. **划清 Diffusion Runtime 九大核心组件的职责边界**：严格区分 Stage 进程（`StageDiffusionProc` / inline）与 Worker 进程（`uni` / `mp` `WorkerProc` / `ray` Actor）两套独立进程层级，理解为什么 `DiffusionSchedulerOutput` 是策略层与执行层之间的唯一边界契约 `[A][B]`。
-2. **掌握高并发下的一致性、异步输出与故障隔离机制**：理解单繁忙循环（Single Busy Loop）如何消除控制 RPC 竞态与 `request_id` 复用过期问题；拆解 `mp` 后端的 `COMPUTE_DONE` / `OUTPUT_READY` 两阶段异步 D2H/SHM 流水线；掌握 DLO AllGather DP 并发、启动期 Graph Capture 强校验以及 Ascend NPU 的 60 s / 80 s 关停宽限期 `[A][B]`。
-3. **从第一性原理看懂 Diffusion Continuous Batching**：厘清扩散迭代去噪与 AR LLM 解码的结构差异，掌握 `step_execution × max_num_seqs` 统一四象限模型、`RequestBatchSamplingParamsKey` 与 `StepBatchSamplingParamsKey` 的精妙差异（特别是 `attention_schedule` 来源位）、4 方法有状态步级合约以及 **7 步 Tick 动态插队执行循环** `[A][B]`。
-4. **守住多请求步级并发的状态隔离与工程边界**：精通零张量 Scheduler 原则、`StepRequestState` / `InputBatch` 弱引用防泄漏机制、五大运行时不变量 `DIFF-RUNTIME-INV-001`–`005`，并清楚识别 FIFO 队头阻塞、Step-mode 缓存/异步输出受限等当前工程权衡 `[A][B][U]`。
+- **导读定位**：从 AR 流水线（[第 03 章](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)、[第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md)）转向图像、视频与世界模型生成的 **Diffusion / Flow-Matching** 阶段，完整解剖进程分层、策略-执行契约、`mp` 两阶段异步输出、统一四象限模式与 7 步 Tick 动态插队循环，为 [第 06 章 MixFusion](./06_MixFusion混合分辨率批处理原理与实测.md) 与 [第 07 章 Diffusion SP](./07_Diffusion_Sequence_Parallel与异构硬件实现.md) 奠定骨架。
+- **证据分级约定**：`[A]` 官方源码/配置/API 文档 · `[B]` 官方论文/博客/设计文档 · `[C]` 社区/基准对比或学术参考 · `[D]` 第一性原理工程推导 · `[U]` 未公开/演进中/缺失信息。
+- **全栈坐标**：`L2 · vLLM-Omni 运行时与 Diffusion` · 上游 [02 Stage Graph](./02_vLLM-Omni演进与Stage_Graph范式.md) · [03 副本池与传输](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) → **本章** → 下游 [06 MixFusion](./06_MixFusion混合分辨率批处理原理与实测.md) · [07 Diffusion SP](./07_Diffusion_Sequence_Parallel与异构硬件实现.md)。
+- **实测锚点**：Qwen-Image `512²`/20-step（1×H100）$C=1\to 8$ 达 **`1.98×`** 吞吐、峰值显存仅增 `+5 MiB` `[B]`；HunyuanImage-3.0（TP4）`mp` 异步 D2H/SHM 使 `768²` QPS **`+1.95%`**、`1024²` **`+0.60%`** `[B]`。
+- **反事实雪崩**：Scheduler 持有模型张量或在终止请求时未失效缓存 `InputBatch` 会引发持久显存泄漏与张量串扰；Ascend NPU `mp` 沿用 15 s 普通宽限期会被强杀；忽略 `attention_schedule` 来源位误合批会静默绕过步数合法性校验。
 
-### Infra 工程师 60 秒速查卡（Architecture Cheat Sheet） `[A][B]`
+**Infra 工程师 60 秒速查卡（Architecture Cheat Sheet） `[A][B]`**
 
 | 维度 | 核心事实 / 不变量 / 配置要点 | 证据 |
 | :--- | :--- | :---: |
 | **进程分层原则** | **Stage 进程 ≠ Worker 进程**：Stage 可为 inline 或独立 `StageDiffusionProc`（ZMQ）；Worker 依后端选 `uni`（进程内直调，默认 `num_gpus==1`）、`mp`（每卡独立 `WorkerProc` + SHM `MessageQueue`，默认 `num_gpus>1`）或 `ray`（跨节点 `RayDiffusionWorkerWrapper` Actor + `PACK` PG） | `[B]` |
-| **唯一策略-执行契约** | **`DiffusionSchedulerOutput`**：承载 `NewRequestData`（含可选 `diffusion_kv_metadata`）、Runner 已有缓存状态的请求 ID、已完成请求 ID 与可选 KV 预取任务；Executor/Worker 严禁自行准入、重排或转发（唯一特例：DLO AllGather DP `req[dp_rank % len(req)]`） | `[A][B]` |
+| **唯一策略-执行契约** | **`DiffusionSchedulerOutput`**：承载 `NewRequestData`（含可选 `diffusion_kv_metadata`）、Runner 已有缓存状态的请求 ID、已完成请求 ID 与可选 KV 预取任务；Executor/Worker 严禁自行准入、重排或转发（唯一特例：DLO [Distributed Layerwise Offload，分布式逐层权重卸载] AllGather DP `req[dp_rank % len(req)]`） | `[A][B]` |
 | **统一执行模式四象限** | 无独立“串行模式”或“CB 模式”，统一由 `step_execution × max_num_seqs` 派生：`REQUEST_BATCH`（`RequestScheduler` + `execute_batch`）vs `STEP_BATCH`（`StepScheduler` + `execute_step` → `execute_stepwise`） | `[B]` |
 | **统一输出流解耦** | 所有异步请求均创建按 `request_id` 索引的 `asyncio.Queue[DiffusionOutput]`；消费端断连/取消**仅移除投递队列，绝不剥夺 Scheduler 的生命周期清理权** | `[B]` |
 | **`mp` 两阶段异步输出** | Request-mode 自动启用 `AsyncOutputThread`（`d2h_stream` 等 `gpu_event` → `pin_memory` + 非阻塞 D2H → `>= 1 MB` 写 `/dev/shm`）+ `ResultPumpThread`；配对消息 `COMPUTE_DONE` / `OUTPUT_READY`；HunyuanImage-3.0 TP4 `768²` QPS **`+1.95%`**、`1024²` **`+0.60%`**；**`step_execution=True` 暂未启用** | `[A][B]` |
 | **关键超时与宽限期** | `mp` 关停宽限期：普通平台 **`15 s`**、**Ascend NPU `60 s`**（外层 NPU `mp` Stage Client 等 **`80 s`**）；`ray` 关停 **`5 s`**；`drain_async_outputs` sleep 前最长 **`10.0 s`**；`wait_output_ready()` 默认 **`600.0 s`**（`VLLM_OMNI_ASYNC_OUTPUT_TIMEOUT`） | `[A][B]` |
 | **Step 4 方法合约** | `prepare_encode(state)` → `denoise_step(input_batch, *, states=...)` → `step_scheduler(state, noise_pred)` → `post_decode(state)`；支持模型：Qwen-Image（唯一 MixFusion）、BAGEL（要求 `steps >= 2`）、HunyuanImage3（仅 `TORCH_SDPA` 可多请求）、Helios（仅 `max_num_seqs=1`） | `[A][B]` |
 | **五大运行时不变量** | `DIFF-RUNTIME-INV-001` 单生命周期所有者（Scheduler）；`002` Executor 严禁自主调度；`003` 终态彻底回收；`004` Cache/Profiling/Offload/SP 仅挂 hooks 不建第二生命周期；`005` 严格按 `request_id` 而非 batch 槽位映射结果 | `[B]` |
+
+</details>
 
 ---
 
@@ -104,7 +105,10 @@ flowchart TB
     exec -->|"ray: Actor RPC"| ractor
 ```
 
-下表精确锚定了九大核心组件的“负责（Owns）”与“绝不负责（Does not own）”边界 `[A][B]`：
+**别把“Stage 进程”和“Worker 进程”混为一谈**：在 vLLM-Omni 中，Stage 决定对外接不接 ZMQ，Worker 决定内部用单卡直调（`uni`）、多卡子进程（`mp`）还是跨机 Ray Actor（`ray`），两套层级完全正交 `[B]`。
+
+<details class="ch02-note">
+<summary>核对九大核心组件职责边界表（Owns vs Does Not Own）</summary>
 
 | 组件 | 负责（Owns） | 绝不负责（Does not own） |
 | :--- | :--- | :--- |
@@ -117,6 +121,8 @@ flowchart TB
 | **`WorkerProc`** | 单个 `mp` Worker 子进程的 IPC 主循环、rank-aware 回复规则与后台 `AsyncOutputThread`（`uni` 后端不使用） | 调度策略 |
 | **`DiffusionWorker`** | 设备与分布式通信组初始化、构造 ModelRunner、LoRA 激活、Profiling、Sleep/Wake 显存管理、代理 Runner 调用（外层封装于 `WorkerWrapperBase`） | 请求准入与排队 |
 | **`DiffusionModelRunner`** | 加载 Pipeline 与编译配置、Cache/Offload 集成、RNG 生成器设置、请求级静态批与步级 `StepRequestState`/`InputBatch` 持久化状态管理与前向执行 | 请求排队与跨 Stage 路由 |
+
+</details>
 
 #### 唯一策略-执行边界契约：`DiffusionSchedulerOutput`
 
@@ -228,10 +234,15 @@ sequenceDiagram
 - 自动将 `scheduler.max_num_running_reqs` 覆写为 `dp_size`；
 - 分发前强校验波次内所有请求的采样参数与 `extra_args` 完全一致（确保各 DP rank 迭代步数与权重 AllGather 集体调用序列严格对齐，防止死锁）；
 - 路由至 `execute_request()`（而非融合 `execute_model_batch()`），每个 DP rank 按模映射 **`req[dp_rank % len(req)]`** 取出各自负责的请求——于是各卡在同一轮权重 AllGather 集体通信的掩护下，并行计算完全不同的用户请求 `[A][B]`！
-- 为提高波次凑满率，支持可选准入汇聚窗口 `min(0.3s, wait/2)`；而在 `hsdp_data_parallel` 配置下，默认将 `request_batch_max_wait_ms` 设为 `500 ms` `[B]`。
+- 为提高波次凑满率，支持可选准入汇聚窗口 `min(0.3s, wait/2)`；而在 `hsdp_data_parallel`（HSDP，Hybrid Sharded Data Parallel，混合分片数据并行）配置下，默认将 `request_batch_max_wait_ms` 设为 `500 ms` `[B]`。
 
 #### 2. AR Diffusion Chunk-Step 分组与挂起
 对于声明 `supports_chunk_step_grouping` 的流式 AR-Diffusion 模型（如 `ARDiffusionModelRunner`），为了兼顾低 CPU 调度开销与及时响应控制交互，Runner 允许在单次调用内将单流式请求推进到**当前 chunk 的倒数第二步**（把最后一步留到下一次调用），从而让 Scheduler 恰好在每个 chunk 边界获得介入处理控制 RPC 的窗口，并通过 `ar_diffusion_step_wait` / `ar_diffusion_resume_step` 钩子把边界等待截止时间与唤醒原因统一交还给 Scheduler 管辖 `[A][B]`。
+
+> **微型走查示例（4 步 Chunk 响应中途 Prompt 修改）**：假设一条流式视频请求的当前 Chunk 包含 4 个去噪步（Step 0–3），在 Step 1 执行期间客户端发来“中途切换光照风格”的交互控制 RPC。
+> 1. **组内连跑（省去 2 次 IPC 往返）**：Runner 在单次调用内连续跑完 Step 0 → 1 → 2，在倒数第二步主动停下交回控制权（刻意留出 Step 3）；
+> 2. **边界安全插队更新**：`DiffusionEngine` 单繁忙循环借此间隙无竞态地排空队列里的控制 RPC，将新 prompt 条件嵌入写入该请求状态；
+> 3. **末步吐帧并挂起候场**：下一轮调用执行 Step 3 并触发 `post_decode` 输出本 Chunk 帧，随后经 `ar_diffusion_step_wait` 将等待截止时间与唤醒句柄交还 Scheduler，等待下一段 AR 条件块抵达再由 `ar_diffusion_resume_step` 续跑 `[B][D]`。
 
 #### 3. 启动 Warmup 与 Graph Capture 强校验
 在线图像/视频服务最怕首条真实请求撞上 JIT 编译与显存池冷启动抖动。`DiffusionEngine.make_engine()` 在构造完 Executor 与 Scheduler 后严格执行两道启动闸门 `[A][B]`：
@@ -272,10 +283,7 @@ sequenceDiagram
 | **输入异构维度** | 仅序列长度不同，词表与隐藏维完全统一 | **提示词长度、图像高/宽/分辨率、CFG 开关、LoRA、注意力调度窗口、总步数、当前步进度**均可各不相同 |
 | **首包延迟来源** | Prefill 完成后第 1 步即出首 token | 若按整请求串行/静态合批，新请求必须苦等前一波全部 20–50 步去噪与 VAE 解码结束（排队等待轻易飙升至十余秒！） |
 
-核心破局洞察极其直观：**虽然不同请求的总步数（如 20 步 vs 50 步）和当前进度（第 1 步 vs 第 18 步）不同，但它们在 DiT 主干上执行的单步前向完全同构——只需要传入各自的 timestep 嵌入，就能共享同一批大型权重矩阵乘法！** 只要把调度的最小原子粒度从“完整请求（Request）”下沉到“单次去噪步（Denoising Step）”，新到达的请求就能在**仅仅 1 个去噪步的边界**（数百毫秒级别）立刻插队进入正在运行的批次，而先跑完最后一步的请求也能当拍退出、马上把显存与算力槽位还给队列 `[B][D]`！
-
-```arch:diffusion-cb-mixfusion
-```
+核心破局洞察极其直观：**虽然不同请求的总步数（如 20 步 vs 50 步）和当前进度（第 1 步 vs 第 18 步）不同，但它们在 DiT 主干上执行的单步前向完全同构——只需要传入各自的 timestep 嵌入，就能共享同一批大型权重矩阵乘法！** 只要把调度的最小原子粒度从“完整请求（Request）”下沉到“单次去噪步（Denoising Step）”，新到达的请求就能在**仅仅 1 个去噪步的边界**（数百毫秒级别）立刻插队进入正在运行的批次，而先跑完最后一步的请求也能当拍退出、马上把显存与算力槽位还给队列（完整三阶段演进可对照开篇交互分镜蓝图）`[B][D]`！
 
 ---
 
@@ -302,7 +310,7 @@ vLLM-Omni 在架构上做了一项极漂亮的化繁为简：**`DiffusionEngine`
 
 ### 3.3 兼容性键解剖：`RequestBatchSamplingParamsKey` vs `StepBatchSamplingParamsKey`
 
-多请求能否合并进同一个批，由 Scheduler 计算的**兼容性键（Compatibility Key）**严格判定。两种模式都覆盖影响张量形状与计算图契约的全部敏感字段——包括高/宽/分辨率、guidance / CFG 敏感字段、输出图像数、LoRA 身份等——但在**总步数**与**两个注意力调度字段**的处理上存在极为精细的差异 `[A][B]`：
+多请求能否合并进同一个批，由 Scheduler 计算的**兼容性键**（Compatibility Key）严格判定。两种模式都覆盖影响张量形状与计算图契约的全部敏感字段——包括高/宽/分辨率、guidance / CFG 敏感字段、输出图像数、LoRA 身份等——但在**总步数**与**两个注意力调度字段**的处理上存在极为精细的差异 `[A][B]`：
 
 1. **Request-Level (`RequestBatchSamplingParamsKey`)** `[A][B]`：
    - 要求同波内所有请求的**总去噪步数相同**（因为整波共同跑完一次完整的 `pipeline.forward(req_batch)`）。
@@ -310,8 +318,8 @@ vLLM-Omni 在架构上做了一项极漂亮的化繁为简：**`DiffusionEngine`
    - 支持**突发准入汇聚（Admission Coalescing）**：当 `request_batch_max_wait_ms > 0`、Pipeline 支持 request batch、关闭 step execution 且当前无运行请求时，Scheduler 短暂延缓新波次发车以聚合突发请求，直至队列满容、短暂稳定、超时或 Engine 停止 `[B]`。
 2. **Step-Level (`StepBatchSamplingParamsKey`)** `[A][B]`：
    - **剥离了总步数与当前步进度限制**（例如 Qwen-Image 默认 `allow_mixed_step_phases=True` `[B]`）：只要形状、CFG、LoRA 与注意力调度键兼容，20 步的请求和 50 步的请求、刚进场第 0 步的请求和快收尾第 19 步的请求，全部可以自由混入同一个去噪步批次！
-3. **极易踩坑的细微语义：`attention_schedule` vs `attention_sigma_schedule`** `[A][B]`：
-   - **`attention_schedule`（含显式/继承来源位）**：虽然会按服务默认值解析，但兼容性键**显式保留了一个“来源位（source-bit）”**区分该值是用户显式传入还是继承自服务默认。原因在于：**显式传入的 schedule 会触发步数合法性校验，而继承默认值不触发校验**。因此，用户显式传入 `[]` 永不与省略该参数合批；即便用户显式传入的区间与服务默认值一字不差，也不会共享同一个兼容性键 `[A][B]`！
+3. **别把 `attention_schedule` 和 `attention_sigma_schedule` 的合批规则混为一谈** `[A][B]`：
+   - **`attention_schedule`（含显式/继承来源位）**：虽然会按服务默认值解析，但兼容性键**显式保留了一个来源位**（source-bit）区分该值是用户显式传入还是继承自服务默认。原因在于：**显式传入的 schedule 会触发步数合法性校验，而继承默认值不触发校验**。因此，用户显式传入 `[]` 永不与省略该参数合批；即便用户显式传入的区间与服务默认值一字不差，也不会共享同一个兼容性键 `[A][B]`！
    - **`attention_sigma_schedule`（不含来源位）**：解析后只比较实际生效窗口，不携带来源位——显式传入与继承默认值只要窗口完全一致即可直接合批，窗口不同则不可合批 `[A][B]`。
 
 ---
@@ -353,7 +361,7 @@ flowchart LR
     S7 -.->|"下一 Tick 步边界\n动态插入新到达请求"| S1
 ```
 
-下面通过一个**具体推演标本（Worked Example）**直观演示不同总步数、不同到达时刻的 3 条兼容请求如何在步边界无缝插队与早退 `[D]`：
+下面通过一个**具体推演标本**（Worked Example）直观演示不同总步数、不同到达时刻的 3 条兼容请求如何在步边界无缝插队与早退 `[D]`：
 
 > **推演设定**：`max_num_seqs = 3`，同分辨率兼容配置。
 > - **Tick 0**：`Req-A`（总步数 $T_A = 20$）到达。第 1 步对其执行 `prepare_encode`；第 2–5 步批大小为 `1`（`[A: step 0->1]`）。

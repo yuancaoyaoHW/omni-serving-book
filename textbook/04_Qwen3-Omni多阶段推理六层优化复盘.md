@@ -1,44 +1,32 @@
 # 第 04 章：Qwen3-Omni 多阶段推理六层优化复盘
 
-> **所属教材**：《全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni》
-> **核心主题**：`Thinker → Talker → Code2Wav` 三阶段全模态流水线端到端性能调优复盘（Batch → 差异化 CUDA Graph → Async Chunk → Async Output → 选择性副本扩展 → 热路径微优化与 fp32 数值护栏）、全并发 60 点实测矩阵与四平台硬件适配差异
-> **版本与资料基线**：
-> - `[Priority S]` 官方工程复盘博客：*Experience and Lessons Learned from Serving Multi-Stage Qwen3-Omni in vLLM-Omni*（vLLM-Omni Team & Ant Group SCT Team，2026-07-01，正文及全部 9 张官方 SVG 图表精确数值）
-> - `[Priority S]` 上游 `main` 核心源码与部署配方：`vllm_omni/model_executor/models/qwen3_omni/pipeline.py`、`vllm_omni/deploy/qwen3_omni_moe.yaml`、`vllm_omni/engine/stage_pool.py`、`vllm_omni/distributed/omni_coordinator/load_balancer.py`
-> - `[Priority S]` 官方特性设计与报告补充：`design/feature/async_chunk/`（2026-12-24）、`design/feature/omni_async_output_materialization/`（2026-12-24）、`arXiv:2610.09307v1`（Tables 3, 6, 7）
-> - `[U]` **不可用次级引用透明标注**：2026-07 博客文末 References 中指向 `tests/dfx/perf/tests/test_qwen3_omni_multi_replicas.json` 的上游 raw 链接实测返回 **`HTTP 404 Not Found`**（疑已随重构迁移或改名）；本章所有性能数字均直接取自官方博客正文、`Figures 7–9` 原图矢量数据点及 `design/feature/`、`2610.09307v1` 一手原文，零估测。
->
-> **证据分级约定**：`[A]` 官方源码/配置 · `[B]` 官方论文/博客/设计文档 · `[C]` 公开 CI 基准口径 · `[D]` 严格数学/工程推导 · `[U]` 未公开/演进中/不可达引用
+## 1. 同一套三阶段语音模型，怎么从“卡顿慢于实时”压榨出 `5.42×` 吞吐？
 
----
+**把 64 路并发下的语音合成从 `RTF = 1.15`（慢于实时播放、听感卡顿）打到 `0.47`、首声延迟从 `5.88 秒` 砍到 `0.63 秒`，靠的不是一招银弹，而是六层严丝合缝的正交手术——每一层只精准消灭上一个 Profiler 抓出的头号瓶颈。** `[B]`
 
-> **系统定位锚（Macro ↔ Micro）**
-> - **全栈坐标与上下游**：`L2 · 全模态语音流水线端到端性能调优标本` · 上游 [02 演进与 Stage Graph 范式](./02_vLLM-Omni演进与Stage_Graph范式.md) · [03 副本池、跨 Stage 传输与 Session 控制](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) → **本章** → 下游 [05 Diffusion Runtime 与 Continuous Batching](./05_Diffusion_Runtime与Continuous_Batching.md) · [08 SPG 拓扑理论](./08_SPG拓扑理论与部署决策第一性原理.md) · [10 四层零拷贝通信与 Dual-AR CUDA Graph](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) · [12 双框架十维对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)
-> - **标本终极战绩**：3 卡 Seed-TTS EN 并发 `c=64` 下，吞吐从 `2.16` 跃升至 **`11.7 req/s`（`5.42×`）**，Mean Audio TTFP 从 `5884 ms` 暴降至 **`632 ms`（`−89.3%`）**，Mean Audio RTF 从 `1.15`（慢于实时）压至 **`0.47`（`−59.1%`）**；第 6 层热路径清理在长上下文单请求上将 E2EL 再砍 **`65.4%`（`21.28 → 7.37 s`）** `[B]`。
-> - **反事实雪崩（缺省/写坏后果）**：只开 Async Chunk 却不开 Async Output，连续 Talker 解码步间会残存高达 **`~2.8 ms`** 的 GPU 气泡（`545` 步即凭空浪费 `~1.53 s`），吞吐损失约 `22%`、`c=64` RTF 从 `0.47` 反弹至 `0.63` `[B][D]`；在 Talker 内层 Code Predictor 强套第二层 CUDA Graph 会与外层图捕获冲突；在 CUDA 遗漏 `custom_ops: ["+rotary_embedding"]` 或开启 `epilogue_fusion=True` 会引发音频数值失真 `[A][B]`。
+**盯住同一套 3 卡 Qwen3-Omni 服务在 `c=64` 并发下的六步跃迁（Seed-TTS EN 实测）：**
+- **起点（L1 Batch）**：刚拆开三阶段并开了批处理，吞吐只有 `2.16 req/s`，用户要干等 **`5.88 秒`** 才听到第一个音节，且 `RTF = 1.15 > 1.0`（生成跟不上播放）`[B]`；
+- **L2 差异化 CUDA Graph**：三阶段各套不冲突的图捕获方案，干掉高频小步的 Python 发射税，吞吐一口气暴涨 **`+299%`**（`2.16 → 8.60 req/s`），RTF 首次跌破 1.0（`0.59`）`[B]`；
+- **L3 Async Chunk 异步分块**：打破整段屏障，首块只需 `4` 帧就开播，TTFP 断崖式暴降 **`−77%`**（`2790 → 655 ms`）——**但监控却抓到一个反常回弹：RTF 居然从 `0.59` 倒退回 `0.63`！** `[B]`
+- **L4 Async Output 非阻塞物化**：拉出火焰图当场破案——细粒度分块在 Talker 步间制造了高达 **`~2.8 ms`** 的同步构包 GPU 气泡；将其压缩 **68× 至 `~41 µs`** 后，RTF 骤降至 **`0.47`**、吞吐再飙 **`+22%`**（`11.3 req/s`）`[B]`；
+- **L5 选择性副本 + L6 热路径清理**：不动 30B Thinker，只把下游 Talker/Code2Wav 扩成 2 副本达峰值 **`11.7 req/s`（`5.42×`）**；再用 6 项热路径清理在长上下文单请求上把 E2EL 再砍 **`65.4%`**（`21.28 → 7.37 s`）`[B]`。
 
----
+先通过下方交互式分镜蓝图，一屏俯瞰这六层优化的因果咬合：
 
-## 1. 本章技术目标
+```arch:qwen3-omni-6stack
+```
 
-前两章拆解了 vLLM-Omni 的架构部件，但系统工程的真正魅力只有在**端到端压测与逐层火焰图剖析**中才能彻底显形。本章以 `Qwen/Qwen3-Omni-30B-A3B-Instruct` 为解剖标本，按照严格受控的**六层递进优化顺序**，还原“从勉强能跑（`c=64` 下 RTF `1.15`，语音卡顿慢于实时）到线上高吞吐实时服务（`11.7 req/s`、RTF `0.47`、首包音频 `632 ms`）”的每一步排障决策。
+<details class="ch02-note">
+<summary>本章版本基线、三阶段硬规格与 60 秒六层优化总账卡</summary>
 
-读完本章，你将能够：
+- **所属教材**：《全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni》
+- **版本与资料基线**：2026-07-01 官方工程复盘博客（vLLM-Omni Team & Ant Group SCT Team，正文及 Figures 7–9 原图精确数值）；上游源码 `qwen3_omni/pipeline.py`、`qwen3_omni_moe.yaml`、`stage_pool.py`、`load_balancer.py`；官方设计文档 `design/feature/{async_chunk,omni_async_output_materialization}/` 与 `arXiv:2610.09307v1`（Tables 3, 6, 7）。
+- **不可用次级引用透明标注 `[U]`**：2026-07 博客文末指向 `tests/dfx/perf/tests/test_qwen3_omni_multi_replicas.json` 的上游 raw 链接实测返回 **`HTTP 404 Not Found`**；本章所有数字均直接取自官方博客正文、Figures 7–9 原图矢量数据点及 `design/feature/`、`2610.09307v1` 一手原文，零估测。
+- **证据分级约定**：`[A]` 官方源码/配置 · `[B]` 官方论文/博客/设计文档 · `[C]` 公开 CI 基准口径 · `[D]` 严格数学/工程推导 · `[U]` 未公开/演进中/不可达引用。
+- **全栈坐标**：`L2 · 全模态语音流水线端到端性能调优标本` · 上游 [02 Stage Graph](./02_vLLM-Omni演进与Stage_Graph范式.md) · [03 副本池与传输](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) → **本章** → 下游 [05 Diffusion Runtime](./05_Diffusion_Runtime与Continuous_Batching.md) · [08 SPG 拓扑](./08_SPG拓扑理论与部署决策第一性原理.md) · [10 零拷贝通信与 Dual-AR 单图](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) · [12 十维对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)。
+- **反事实雪崩**：只开 Async Chunk 却不开 Async Output，连续 Talker 解码步间会残存高达 **`~2.8 ms`** 的 GPU 气泡（`545` 步长回答的 `544` 个步间隙即累计浪费 `~1.52 s`；在 `c=64` 批步仅 `~8–11 ms` 时更直接吃掉 `~20%–26%` 墙钟），导致吞吐少拿约 `18%`（开启后反涨 `+22%`）、`c=64` RTF 从 `0.47` 反弹至 `0.63` `[B][D]`；在 Talker 内层 Code Predictor 强套第二层 CUDA Graph 会与外层图捕获冲突；在 CUDA 遗漏 `custom_ops: ["+rotary_embedding"]` 或开启 `epilogue_fusion=True` 会引发音频数值失真 `[A][B]`。
 
-1. 精准拆解 Qwen3-Omni 三阶段（Thinker / Talker / Code2Wav）的源码级运行约束——包括为什么仅 Stage 0 开启 Prefix Caching、为什么 Talker 是唯一随机采样阶段且必须声明 `recompute_preemption="fail"`。
-2. 讲清三阶段**差异化 CUDA Graph** 挂载策略：为何 Thinker/Talker 用外层 vLLM 图、Talker 内层 5L Predictor 改用 `torch.compile(dynamic=False, epilogue_fusion=False)` 且禁用第二层图、Code2Wav 用自定义 `CUDAGraphDecoderWrapper` + `precompute_snake_caches()`。
-3. 掌握 **`Async Chunk`**（占位预热 `WAITING_FOR_CHUNK` + `initial_codec_chunk_frames=4` vs `25`）与 **`Async Output`**（将 Talker 步间 GPU 气泡从 **`~2.8 ms` 压缩 68 倍至 `~41 µs`**）之间严丝合缝的因果配合。
-4. 理解第 5 层选择性 `2× Talker + 2× Code2Wav` 扩容与第 6 层六项热路径微优化（$O(1)$ `embed.decode`、`uni` executor、SDPA+GQA 重写、`model_intermediate_buffer`、fp32 RMSNorm/RoPE 护栏）的定量收益边界。
-5. 掌握同一份 Qwen3-Omni 流水线在 **CUDA、ROCm、Ascend NPU 与 Intel XPU** 四大异构平台上的关键配置差异与避坑原因。
-
----
-
-## 1.5 Infra 工程师 60 秒速查卡（Architecture Cheat Sheet）
-
-> [!NOTE]
-> 本速查卡将 Qwen3-Omni 三阶段硬规格与六层优化对症下药矩阵浓缩在一页之内，适合压测排障与参数调优时快速查表 `[A][B]`。
-
-### Qwen3-Omni 三阶段硬规格对照表（`pipeline.py` & `qwen3_omni_moe.yaml`）
+**Qwen3-Omni 三阶段硬规格对照表（`pipeline.py` & `qwen3_omni_moe.yaml`）**
 
 | 维度 | Stage 0 · Thinker | Stage 1 · Talker | Stage 2 · Code2Wav |
 | :--- | :--- | :--- | :--- |
@@ -50,7 +38,7 @@
 | **抢占策略** | 上游标准重算/换出 | 强制 **`recompute_preemption="fail"`** + `reserved_blocks` 准入预留 | 分块无跨步 AR KV |
 | **CUDA Graph 挂载** | 外层 vLLM `CUDAGraphWrapper` | 外层 `CUDAGraphWrapper` + 内层 Predictor `torch.compile(dynamic=False, epilogue_fusion=False)`（无第二图） | 内层自定义 `CUDAGraphDecoderWrapper` + `precompute_snake_caches()` |
 
-### 六层优化“对症下药”总账表（3-GPU, `c=64`, Seed-TTS EN `[B]`）
+**六层优化“对症下药”总账表（3-GPU, `c=64`, Seed-TTS EN `[B]`）**
 
 | 层级 | 核心 PR | 攻克的头号瓶颈 | 主打收益指标（`c=64` 相对上步） | 副作用与联动修正 |
 | :---: | :--- | :--- | :--- | :--- |
@@ -61,14 +49,13 @@
 | **L5 · Stage Replicas** | `#2396, #3855` | 语音侧数百步短循环高并发排队饱和 | `c=64` 达峰值 **`11.7 req/s`（总 `5.42×`）**，`c=32` 达 `6.77`（`6.21×`） | 长输出重载下需警惕上游单卡 Thinker 瓶颈回迁（对照 Ch 03 Table 7） |
 | **L6 · Hot-Path Cleanup** | `#3007, #3164, #3878` | 随句长线性膨胀的 $O(L)$ 通信、D2H 与 HF `generate()` 税 | 长上下文单请求：E2EL **`21.28→7.37 s`（−65.4%）**、TTFP `−43.8%`、RTF `−60.6%` | 必须叠加 **fp32 RMSNorm/RoPE** 数值护栏防音质退化 |
 
+</details>
+
 ---
 
 ## 2. 标本解剖：Qwen3-Omni 三阶段流水线与源码级约束
 
-在切入优化之前，必须先看清 Qwen3-Omni 在 `vllm_omni/model_executor/models/qwen3_omni/pipeline.py` 与 `vllm_omni/deploy/qwen3_omni_moe.yaml` 里的真实“骨架” `[A][B]`。
-
-```arch:qwen3-omni-6stack
-```
+在切入逐层调优之前，必须先看清 Qwen3-Omni 在 `vllm_omni/model_executor/models/qwen3_omni/pipeline.py` 与 `vllm_omni/deploy/qwen3_omni_moe.yaml` 里的真实骨架 `[A][B]`。
 
 ### 2.1 三阶段不对称计算画像与端点契约
 
@@ -113,25 +100,25 @@
 ```mermaid
 flowchart TB
     subgraph S0["Stage 0 · Thinker (LLM_AR)"]
-        G0["Outer: vLLM Standard CUDAGraphWrapper\n(enforce_eager=False)\nEliminates Python dispatch tax across AR decode"]
+        G0["外层: CUDAGraphWrapper\n(enforce_eager=False)\n消除 AR 解码 Python 发射税"]
     end
 
-    subgraph S1["Stage 1 · Talker (LLM_AR + 5L MTP Predictor)"]
-        G1A["Outer: vLLM Standard CUDAGraphWrapper\n(enforce_eager=False)\nCaptures outer Talker AR decode loop"]
-        G1B["Inner: 5-Layer Code Predictor (Short Re-Prefill)\ntorch.compile(dynamic=False, epilogue_fusion=False)\nCUDA default use_cuda_graphs=False (avoids nested graph conflict)\nOptional: code_predictor_prefix_graphs"]
+    subgraph S1["Stage 1 · Talker (LLM_AR + 5L MTP)"]
+        G1A["外层: CUDAGraphWrapper\n捕获 Talker 外层解码循环"]
+        G1B["内层 5L Code Predictor\ntorch.compile(dynamic=False,\nepilogue_fusion=False)\n默认 use_cuda_graphs=False 防嵌套冲突"]
         G1A --> G1B
     end
 
-    subgraph S2["Stage 2 · Code2Wav (LLM_GENERATION ConvNet)"]
-        G2A["Inner: Custom CUDAGraphDecoderWrapper\nLoad-time enable_cudagraph(codec_chunk_frames, left_context)\nEnumerates (batch, num_quantizers, frames) shape buckets\n(including small initial_codec_chunk_frames bucket)"]
-        G2B["Pre-capture: precompute_snake_caches()\nMoves SnakeBeta cache computation out of capture loop;\nstreaming path -> chunked_decode_with_cudagraph"]
+    subgraph S2["Stage 2 · Code2Wav (ConvNet)"]
+        G2A["内层: CUDAGraphDecoderWrapper\n按 (B, Q, F) 形状桶捕获\n(含首块小帧桶)"]
+        G2B["录图前: precompute_snake_caches()\n移出 SnakeBeta 缓存计算\n流式直走 chunked_decode_with_cudagraph"]
         G2A --> G2B
     end
 ```
 
-  这里有两个极其关键的工程细节，是线上踩过坑才换来的经验 `[A][B]`：
-  1. **为什么 Talker 内层 5L Code Predictor 不开第二层 CUDA Graph？** 因为外层 Talker 已经套了 vLLM `CUDAGraphWrapper`，如果在内层 Predictor 再启嵌套图捕获会直接触发 CUDA Graph 捕获冲突；因此内层改用 **`torch.compile(dynamic=False, epilogue_fusion=False)`** 并在 CUDA 上默认置 `use_cuda_graphs=False`（仅在需要时经由 connector extra 开启稳定的 `code_predictor_prefix_graphs`）。其中 **`epilogue_fusion=False`** 是生死攸关的精度开关——它阻止编译器将 RMSNorm / RoPE 尾融合掉，确保与参考路径数值一致！
-  2. **为什么 Code2Wav 捕获前必须跑 `precompute_snake_caches()`？** 声码器中的 SnakeBeta 激活函数依赖静态预计算缓存，若留在前向里会触发动态分配破坏录图；将其提前至加载期 `enable_cudagraph()` 之前算好，并枚举包含首块小帧桶（`initial_codec_chunk_frames`）在内的 `(batch, num_quantizers, frames)` 静态桶，流式模式下由 `chunked_decode_streaming` 直接命中 `_cudagraph_wrapper.chunked_decode_with_cudagraph` `[A][B]`。
+这里有两个极其关键的工程细节，是线上踩过坑才换来的经验 `[A][B]`：
+1. **为什么 Talker 内层 5L Code Predictor 不开第二层 CUDA Graph？** 因为外层 Talker 已经套了 vLLM `CUDAGraphWrapper`，如果在内层 Predictor 再启嵌套图捕获会直接触发 CUDA Graph 捕获冲突；因此内层改用 **`torch.compile(dynamic=False, epilogue_fusion=False)`** 并在 CUDA 上默认置 `use_cuda_graphs=False`（仅在需要时经由 connector extra 开启稳定的 `code_predictor_prefix_graphs`）。其中 **`epilogue_fusion=False`** 是生死攸关的精度开关——它阻止编译器将 RMSNorm / RoPE 尾融合掉，确保与参考路径数值一致！
+2. **为什么 Code2Wav 捕获前必须跑 `precompute_snake_caches()`？** 声码器中的 SnakeBeta 激活函数依赖静态预计算缓存，若留在前向里会触发动态分配破坏录图；将其提前至加载期 `enable_cudagraph()` 之前算好，并枚举包含首块小帧桶（`initial_codec_chunk_frames`）在内的 `(batch, num_quantizers, frames)` 静态桶，流式模式下由 `chunked_decode_streaming` 直接命中 `_cudagraph_wrapper.chunked_decode_with_cudagraph` `[A][B]`。
 
 - **收益（Payoff）**：这是整个六层优化中**单层吞吐增幅最大**的一步！在 `c=64` 下 `[B]`：
   - 吞吐从 `2.16` 飙升至 **`8.60 req/s`（`+299%` / 近 `4×`）**；
@@ -142,7 +129,9 @@ flowchart TB
 
 - **痛点（Why）**：虽然吞吐涨了 4 倍，但 `c=64` 下用户依然要干等 **`2.79 秒`**（`c=1` 也要等 `745 ms`）才能听到第一个音节！根源在于阶段间依然是**全量屏障同步（barrier-synchronized）**：Talker 必须傻等 Thinker 把整段文本写完才开工，Code2Wav 必须傻等 Talker 把整段语音码本吐完才开始合波——哪怕生成首段可听音频只需要区区 **4 帧** codec。
 - **机制（How）**：把“整段接力”改造成“流水线并行咬合” `[A][B]`：
-  1. **零等待占位预热（Placeholder Prewarm）**：请求一抵达 `Orchestrator`，`_prewarm_async_chunk_stages` 立即向所有接收块的下游 Stage 提交**全零占位请求**（`prompt_token_ids` 长度由 `compute_talker_prompt_ids_length` 预估，不带多模态载荷），并通过 `vllm_omni/patch.py` 注入上游调度器的新状态 **`RequestStatus.WAITING_FOR_CHUNK`** 将其停放待命。等 Chunk 0 一到，下游请求上下文已是温热就绪状态；
+  1. **零等待占位预热（Placeholder Prewarm）**：请求一抵达 `Orchestrator`，`_prewarm_async_chunk_stages` 立即向所有接收块的下游 Stage 提交**全零占位请求**（`prompt_token_ids` 长度由 `compute_talker_prompt_ids_length` 预估，不带多模态载荷），并通过 `vllm_omni/patch.py` 注入上游调度器的新状态 **`RequestStatus.WAITING_FOR_CHUNK`** 将其停放待命。
+     - **为何不能等 Chunk 0 抵达再懒建档？** 若等到 Thinker 跑完 Prefill 吐出 Chunk 0 才通知 Orchestrator 创建下游请求，首包关键路径会被迫串行承受四段冷启动开销：① `Thinker → Orchestrator` 控制面往返；② `StagePool` 副本选点与 `_affinity` 绑定；③ 下游 `OmniARScheduler` 准入排队与 `reserved_blocks` 物理 KV 块预留；④ 请求状态初始化。$t=0$ 占位预热把这些控制面与内存分配全部隐藏进 Thinker Prefill 窗口内。
+     - **全零 `prompt_token_ids` 如何无缝替换为真实嵌入？** 占位用的全零 `prompt_token_ids` 只用于让调度器准确估算长度槽位并提前锁好物理 KV 块，绝不参与真实语义前向；当 Chunk 0 经 `OmniConnector` 送达并由 `OmniConnectorOutput` 唤醒 `WAITING_FOR_CHUNK` 后，下游 `OmniARModelRunner` 在输入构造阶段直接从载荷提取已由 Thinker 侧经 `text_projection` / `hidden_projection` 投影完成的真实连续多模态嵌入张量，原地热替换全零占位输入，毫秒级启动 Talker 首步解码 `[A][B]`；
   2. **非对称块尺寸设计**：
      - `Thinker → Talker`：Prefill 块大小等于 `num_scheduled_tokens`，Decode 阶段逐 token（`chunk_size = 1`）实时推送增量嵌入行；
      - `Talker → Code2Wav`：采用“**首块极小抢 TTFP、稳态放大保吞吐与音质连贯**”策略——首块仅 **`initial_codec_chunk_frames = 4`**（支持按负载动态选择 Dynamic IC 或逐请求覆盖，最新 `main` 更演化出阶梯斜坡 `codec_chunk_ramp: [1, 2, 4, 8, 16, 25]`），稳态块 **`codec_chunk_frames = 25`** 并附带 **`codec_left_context_frames = 25`** 左上下文以消除块边界接缝爆音；
@@ -194,15 +183,19 @@ sequenceDiagram
 
 **高并发微批护栏与斜坡参数调优要点** `[A][B]`：在真实线上混合突发流量下，若每来一条新请求或每凑齐 4 帧就立刻中断正在批处理解码的 Talker / Code2Wav，会产生大量碎批。工程团队因此在 Connector `extra` 提供了两级微批合并门阀：AR 侧可调 `ar_prefill_admission_min_batch` / `ar_prefill_admission_max_wait_ms` / `ar_prefill_admission_min_running` 限制新预填充打断稳态解码的频率；生成侧则提供 `generation_min_batch_size` / `generation_max_wait_ms` 聚拢声码器批次。而在首包响应与长句稳定性之间，最新 `main` 配置已支持阶梯块斜坡 **`codec_chunk_ramp: [1, 2, 4, 8, 16, 25]`**——首包仅需极小帧数立刻抢占 TTFP，随后按指数阶梯平滑过渡到 25 帧高吞吐稳态桶，兼得极速首音与零断音体验。
 
-#### Worked Calculation：手算 `~2.8 ms → ~41 µs` 气泡消除的墙钟时间账单 `[D]`
+#### Worked Calculation：别把单请求 RTF（`0.035`）和高并发批步占空比（`20%–26%`）弄混！ `[D]`
 
-为什么每步区区 `2.8 ms` 的小空隙，能让高并发吞吐暴跌超过五分之一？我们代回 2026-02 实测的平均音频输出长度（**`545.4` 个音频解码步** `[B]`）直接算一笔硬账：
-- **同步构建载荷（优化前）**：单条语音累计步间纯 GPU 闲置气泡时间约为
-  $$T_{\text{bubble, sync}} \approx 545 \times 2.8\text{ ms} = 1526\text{ ms} \approx 1.53\text{ s}$$
-  对于一段长度约 10–15 秒的语音而言，这凭空在 RTF 上硬生生叠加了 `0.10–0.15` 的纯浪费，并在 `c=64` 并发排队下呈倍数放大！
-- **异步输出物化（优化后）**：同样的 545 步，累计气泡瞬间坍缩为
-  $$T_{\text{bubble, async}} \approx 545 \times 0.041\text{ ms} \approx 22.3\text{ ms}$$
-  每条请求直接抠回超过 **`1.50 s`** 的纯 GPU 有效计算窗口——这与实测中 `c=64` RTF 从 `0.63` 骤降至 `0.47`（净降 `0.16`）、吞吐大涨 `+22%` 高度吻合 `[D]`！
+为什么每步区区 `2.8 ms` 的小空隙，能让 `c=64` 的 RTF 从 `0.63` 骤降至 `0.47`（降幅 **`25.4%`**）、吞吐大涨 **`+22%`**？必须把**单请求音频时间轴**与**高并发批解码步占空比**两笔账严格分开算清（Qwen3-Omni 声学帧率为 **`12.5 Hz`**，即每步对应 **`80 ms`** 语音 `[B]`）：
+
+1. **单请求时间轴账单（严格按 `N - 1` 个步间隙与 `12.5 Hz` 帧率换算）**：
+   - **常规 `10 s` 语音回答（`125` 步，`124` 个步间隙）**：同步构包累计气泡为 $124 \times 2.8\text{ ms} = \mathbf{347.2\text{ ms}}$，异步物化后压缩至 $124 \times 0.041\text{ ms} \approx \mathbf{5.1\text{ ms}}$（详见 [附录 Q5](./附录_全模态推理系统工程实战与推演手册.md)）。
+   - **2026-02 视频实测均值 `545.4` 步（对应 $545.4 / 12.5 = \mathbf{43.6\text{ s}}$ 长回答，`544` 个步间隙 `[B]`）**：
+     $$T_{\text{bubble, sync}} = 544 \times 2.8\text{ ms} = 1523.2\text{ ms} \approx \mathbf{1.52\text{ s}}, \qquad T_{\text{bubble, async}} = 544 \times 0.041\text{ ms} \approx \mathbf{22.3\text{ ms}}$$
+     单条长回答即直接抠回 **`1.50 s`** 纯 GPU 闲置时间。
+   - **量纲守恒检验**：在单请求（`c=1`）时间轴上，无论语音长 `10 s` 还是 `43.6 s`，每帧气泡占每帧语音时长的直接 RTF 叠加恒为 $2.8\text{ ms} / 80\text{ ms} = \mathbf{0.035}$——这与表 4-2 中 `c=1` 实测 RTF 从 `0.16 → 0.14`（净降 `0.02`）的量级高度一致 `[B][D]`。
+2. **高并发批步（`c=64`）放大机理——为什么 RTF 净降高达 `0.16`（`-25.4%`）？**
+   - 在 `c=64` 并发满批执行时，64 条请求共享同一个经 CUDA Graph 加速的 Talker 批解码步，单步纯 GPU 有效计算耗时仅 **`~8–11 ms`**；而同步构包与 D2H 制造的 **`2.8 ms`** Host 气泡串行卡在**每一个批步之间**，迫使整批 64 条请求的 GPU 停转，直接吞噬掉单步总墙钟时间的 **`~20%–26%`**（$\frac{2.8}{8\text{–}11 + 2.8}$）！
+   - 开启 `Async Output` 将步间气泡压至 `~41 µs` 后，每一步批解码墙钟立刻缩减近四分之一——这正是实测中 `c=64` Mean Audio RTF 从 **`0.63 → 0.47`（净降 `0.16`，降幅 `25.4%`）**、吞吐从 **`9.30 → 11.3 req/s`（`+21.5%` ≈ `+22%`）** 的严密物理归因 `[B][D]`！
 
 ### 3.5 第 5 层：选择性 Stage 副本扩展与亲和负载均衡（PRs `#2396, #3855`）
 
@@ -232,7 +225,7 @@ sequenceDiagram
 5. **GPU 常驻解码状态与 Stage-Local 快路径**：将 `hidden_states.last`、`hidden_states.trailing_text`、`embed.tts_pad_projected` 与 `codes.audio` 全部留在 GPU 常驻缓冲 **`model_intermediate_buffer`** 中片上复用，杜绝逐 Talker 步的 D2H→H2D 往返同步；Talker 与 Code2Wav 跳过昂贵的多模态 `get_mrope_input_positions` 改用轻量线性位置编码；`_store_value` 检查张量设备，避免对已在 CPU 的张量做冗余 `.to("cpu")`；
 6. **数值精度护栏（Numerical Precision Guardrail）**：速度再快，声音糊了也是零分。重写路径强制 **RMSNorm 方差计算与 RoPE 保持 `fp32`**（配合 `epilogue_fusion=False`），并为每次调用分配独立的 embedding 缓冲，防止跨请求内存别名污染（aliasing）引发爆音或乱码 `[A][B]`。
 
-- **长上下文单请求实测收益（Payoff）**（该层已融入底层 DFX perf 基线，单独报告前后对照 `[B]`）：
+- **长上下文单请求实测收益（Payoff）**（该层已融入底层 DFX [Design for X，性能与可靠性工程] perf 基线，单独报告前后对照 `[B]`）：
   - **E2EL**：`21.28 s → 7.37 s`（**`−65.4%` / `2.89×` 提速**）；
   - **Audio TTFP**：`3197 ms → 1796 ms`（**`−43.8%`**）；
   - **Audio RTF**：`0.71 → 0.28`（**`−60.6%`**）。
@@ -327,7 +320,7 @@ sequenceDiagram
 
 ## 7. 本章小结与下章导航
 
-复盘完 Qwen3-Omni 的六层优化曲线，最深刻的工程共识浮出水面：**全模态推理没有“一招鲜”的银弹，5.4× 吞吐与 89.3% TTFP 降幅来自六层正交收益的严密拼装**——CUDA Graph 干掉 CPU 调度税把 RTF 腰斩；Async Chunk 打破阶段同步屏障把 TTFP 削去近八成；Async Output 消灭 `2.8 ms` 步间气泡收复流式吞吐损失；选择性副本匹配瓶颈阶段；Hot-Path Cleanup 在 fp32 数值护栏下扫清 $O(L)$ 长尾微开销。
+复盘完 Qwen3-Omni 的六层优化曲线，最深刻的工程共识浮出水面：**全模态推理没有“一招鲜”的银弹，5.42× 吞吐与 89.3% TTFP 降幅来自六层正交收益的严密拼装**——CUDA Graph 干掉 CPU 调度税把 RTF 腰斩；Async Chunk 打破阶段同步屏障把 TTFP 削去近八成；Async Output 消灭 `2.8 ms` 步间气泡收复流式吞吐损失；选择性副本匹配瓶颈阶段；Hot-Path Cleanup 在 fp32 数值护栏下扫清 $O(L)$ 长尾微开销。
 
 至此，我们已经完整打通了 vLLM-Omni 的 **AR / Generation 多阶段主线（第 02–04 章）**。接下来，vLLM-Omni 的另一半江山——**视觉与视频 Diffusion 生成引擎**——将正式登场：
 - 想看 Diffusion 如何实现 Request-Level 与 Step-Level Continuous Batching、让新请求在去噪步间无缝插队？请继续阅读 **[第 05 章：Diffusion Runtime 与 Continuous Batching](./05_Diffusion_Runtime与Continuous_Batching.md)**；
