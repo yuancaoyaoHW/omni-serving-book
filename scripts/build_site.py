@@ -13,7 +13,36 @@ import json
 import pathlib
 import re
 import sys
-from evidence import CHAPTER_SOURCES, FIGURE_SOURCES, REFERENCES, SGLANG, VLLM
+from evidence import CHAPTER_SOURCES, REFERENCES, SGLANG, VLLM
+from architecture import FIGURES
+from arch_sglang import SGLANG_FIGURES
+from arch_models import MODELS
+from arch_diffusion import DIFFUSION_FIGURES
+
+ARCHITECTURE = {**FIGURES, **SGLANG_FIGURES, **MODELS, **DIFFUSION_FIGURES}
+
+
+def figure_references(arch_ids):
+    if sorted(arch_ids) != sorted(ARCHITECTURE):
+        raise ValueError("Each architecture figure must occur in exactly one chapter")
+    result = {}
+    for fig in ARCHITECTURE.values():
+        for tab in fig["tabs"]:
+            key = tab["id"]
+            if key in result or not tab["steps"]:
+                raise ValueError(f"Missing steps or duplicate scene: {key}")
+            sources = []
+            for step in tab["steps"]:
+                if not (0 <= step["src"] < len(tab["lanes"]) and 0 <= step["dst"] < len(tab["lanes"])):
+                    raise ValueError(f"Invalid lanes in {key}: {step}")
+                if step["kind"] not in ("data", "control", "state") or not all(
+                    step[field] for field in ("refs", "trigger", "label", "detail", "reason")
+                ):
+                    raise ValueError(f"Incomplete handoff in {key}: {step}")
+                sources.extend(step["refs"])
+            result[key] = list(dict.fromkeys(sources))
+    return result
+
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEXTBOOK = ROOT / "textbook"
@@ -59,7 +88,7 @@ SYSTEM_LAYERS = [
 CHAPTER_SYSTEM_META = {
     "00_总览与技术地图": {
         "layerId": "L0",
-        "role": "14 项核心资料与补充来源、证据类型和适用范围、章节路线",
+        "role": "同一条语音请求在两个框架中的交接、等待、收尾与排查",
         "upstream": [],
         "downstream": [
             "00B_全栈因果地图与单请求解剖标本",
@@ -68,7 +97,7 @@ CHAPTER_SYSTEM_META = {
         ],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"],
         "traceSteps": ["S1", "S2", "S5", "S10", "S13"],
-        "ripple": "若跳过版本时间线与口径审计，极易混淆 vLLM-Omni stage_args/MRv2 代际差异或直接裸比异构 Benchmark。",
+        "ripple": "先区分文本就绪、语音首窗与实际播放，才能定位首包延迟。",
     },
     "00B_全栈因果地图与单请求解剖标本": {
         "layerId": "L0",
@@ -329,8 +358,8 @@ CAUSAL_CHAINS = [
     },
     {
         "id": "C8",
-        "title": "广度生态 vs 极简单卡密度 → OmniPlatform/VeRL/单副本摘除 vs 四层栈/波次级联失败",
-        "topConstraint": "生产落地必须在多芯片异构/多模态 RL/局部容错广度与 NVIDIA 单卡极致密度/四层极简运行时之间做深层权衡",
+        "title": "副本绑定、权重依赖与故障范围",
+        "topConstraint": "跨阶段状态由谁持有，决定了能否换副本和何时需要整条管线恢复。",
         "modelMechanism": "技术报告列出 79 条模型线。SPG 官方单 H200 比较覆盖 18 款模型，竞品匿名，不能得出两套框架的胜率。",
         "engineMechanism": "vLLM-Omni 用 OmniPlatform 插件 + StagePool 单副本 evict_replica 摘除 + VeRL-Omni 窄控制面；SGLang-Omni 用 MultiProcessPipelineRunner 波次启停",
         "lowLevelMechanism": "vLLM 可用 Sleep/Wake 做权重卸载。SGLang 积压时驱逐整流，语音 SSE 已启动时走流内错误。",
@@ -357,7 +386,7 @@ TRACE_STEPS = [
             "component": "Entrypoints + 5-Layer Config",
             "symbol": "AsyncOmni / resolve_omni_config() -> OmniConfigResolution",
             "dataFlow": "PipelineConfig + DeployConfig 合并为强类型 StageConfig，Stage 0 分词与多模态预处理留在 Entrypoint",
-            "detail": "多 API 进程 (--api-server-count>1) 与多 Stage-0 副本自动切换上游 processor-only cache，防止跨副本 SHM/LRU 失配。",
+            "detail": "复制前端若使用 LruKeyReplicatedSenderCache 或 ShmObjectStoreSenderCache，则选 processor-only 缓存。前端命中不能证明选中的副本也命中。",
             "metric": "5 层单向解析，彻底废除旧 stage_args [A][B]",
         },
         "sglang": {
@@ -367,7 +396,7 @@ TRACE_STEPS = [
             "detail": "启动前执行 4 步静态校验（显存比例之和、进程内不可拆边、端点分配）及 prewarm_cuda_ipc_export()。",
             "metric": "因果序归纳证明拓扑变换语义等价 [B]",
         },
-        "keyDifference": "vLLM-Omni 强调 5 层配置解析与每进程延迟物化 VllmConfig；SGLang-Omni 由父进程将 SPG 五元组一次性预编译并校验单卡显存和后再 spawn。",
+        "keyDifference": "vLLM 的本地 LLM 路径在副本初始化计划中构造 VllmConfig。SGLang 先把逻辑阶段映射到进程、设备和端点，再启动进程。",
     },
     {
         "id": "S2",
@@ -382,17 +411,17 @@ TRACE_STEPS = [
             "component": "Event-Driven Orchestrator + StagePool",
             "symbol": "OrchestratorRequestState / StagePool.select_replica_id / OmniCoordClientForHub",
             "dataFlow": "按 Session Sticky → Request Binding (_affinity) → Inherited Affinity → LB (RR/Random/LeastQueue) 选择无共享 collective 副本",
-            "detail": "默认事件驱动循环 (PR #8675)；若仅需纯文本输出则触发 Shortcut 直接跳过 Talker/Code2Wav；同步对下游发起 _prewarm_async_chunk_stages 占位预热。",
+            "detail": "只要文字时跳过 Talker 和 Code2Wav。请求语音且启用 async_chunk 时预提交占位，缺真实块就等在 WAITING_FOR_CHUNK。",
             "metric": "纯文本 Shortcut E2EL < 1 s [B]",
         },
         "sglang": {
-            "component": "Coordinator (SessionGraphRunner)",
+            "component": "Coordinator.submit_request",
             "symbol": "Coordinator: max_in_flight / replica_bindings (β_a) / generation",
-            "dataFlow": "校验 max_in_flight 准入，为请求固化全生命周期副本绑定 β_a 并递增单调 generation 代数守卫防 ID 复用串扰",
+            "dataFlow": "检查 max_in_flight。有复制时为每个复制进程选一次副本。generation 区分不同代次的同名请求。",
             "detail": "允许同卡多副本。MPS 管理并发，独立的 IPC 权重共享仅对已支持的模型生效。",
             "metric": "SPG 博客单 H200、Qwen3-TTS、C=96，三副本流式吞吐为单副本的 1.60× [B]",
         },
-        "keyDifference": "vLLM-Omni 的 StagePool 在非共享且仍有活副本时可局部摘除 (evict_replica) 隔离影响；SGLang-Omni 的逻辑 Process 非故障隔离边界，单子进程死亡级联关闭整管线。",
+        "keyDifference": "vLLM-Omni 的 StagePool 在非共享且仍有活副本时可局部摘除 (evict_replica) 隔离影响；SGLang 进程故障在非 MPS 路径可触发整管线停止，MPS 分支通知上层处理。",
     },
     {
         "id": "S3",
@@ -414,7 +443,7 @@ TRACE_STEPS = [
             "component": "Encoder Stage + SimpleScheduler",
             "symbol": "SimpleScheduler + AggregatedInput (wait_for / wait_for_fn / merge_fn)",
             "dataFlow": "非 AR 编码阶段由无 KV 的 SimpleScheduler 执行，多路编码输出经 AggregatedInput Fan-in 原子汇聚后投递主干",
-            "detail": "接收端按 (request_id, from_stage) 维护 receive_lane_tails Future 链，并发拉取数据面但严格 FIFO 交付。",
+            "detail": "无图的 speech 请求由 Thinker 和 talker_ar 各等预处理与音频编码器。前者得到完整特征，后者得到位置所需的长度。",
             "metric": "One-shot handoff 边低同步压力，可独立 EPD 扩缩 [B]",
         },
         "keyDifference": "SGLang-Omni 将编码器抽象为标准 SimpleScheduler Stage 并支持 EPD 独立复制（如 GPU0 放 3×Encoder）；vLLM-Omni 在 Qwen3-Omni 中默认将编码与 Thinker 合入 Stage 0。",
@@ -427,7 +456,7 @@ TRACE_STEPS = [
         "chapterId": "04_Qwen3-Omni多阶段推理六层优化复盘",
         "chapters": ["01_全模态模型解剖与计算特征", "02_vLLM-Omni演进与Stage_Graph范式", "04_Qwen3-Omni多阶段推理六层优化复盘", "09_SGLang-Omni源码调用链与Pipeline内部机制"],
         "causalChains": ["C1"],
-        "tensorShape": "Thinker 30B-A3B MoE (d=2048) -> discrete text token + hidden [1, d]",
+        "tensorShape": "Thinker 首块与增量的字段取决于框架及是否存在多模态输入",
         "vllm": {
             "component": "AR Worker (MRv2)",
             "symbol": "OmniARScheduler + OmniARModelRunner + CUDAGraphWrapper",
@@ -438,7 +467,7 @@ TRACE_STEPS = [
         "sglang": {
             "component": "OmniScheduler + ThinkerModelRunner",
             "symbol": "OmniScheduler (RadixCache) + ThinkerModelRunner (禁用 event_loop_overlap)",
-            "dataFlow": "复用 SGLang Paged KV + RadixAttention；Thinker 输出 discrete text token 锚点与音视频位置中间层 hidden states",
+            "dataFlow": "发送到 talker_ar 的 PromptHiddenRequest 首块可带隐藏行和位置，首个词号在 metadata，后续通常只传词号张量。",
             "detail": "因 chunk 边界语义禁用上游 event_loop_overlap；配对 DFlash/EAGLE3 时走 event_loop_spec_overlap 并强制 4 项静态 KV/RoPE 校验。",
             "metric": "1×H200 Qwen3-Omni c=16 吞吐 14.4 req/s (1.32×) [B]",
         },
@@ -488,7 +517,7 @@ TRACE_STEPS = [
         "sglang": {
             "component": "QwenTalkerModelRunner",
             "symbol": "QwenTalkerModelRunner · talker_ar",
-            "dataFlow": "Qwen3-Omni 的 Talker 与预测器在同一阶段内逐帧反馈，独立保持解码状态。",
+            "dataFlow": "语音合成在本阶段保留反馈行，等下一文本行到来。上游结束才可用填充行替代。",
             "detail": "另一个模型 Fish S2 Pro 使用 FishS2ProModelRunner。语义采样与残差 argmax 分开处理。",
             "metric": "S2 Pro Backbone 55.6 → 88 (单图) → 126 tok/s (Full compile) [B]",
         },
@@ -502,7 +531,7 @@ TRACE_STEPS = [
         "chapterId": "04_Qwen3-Omni多阶段推理六层优化复盘",
         "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘", "09_SGLang-Omni源码调用链与Pipeline内部机制"],
         "causalChains": ["C1", "C3"],
-        "tensorShape": "首块 4 帧 (或 ramp [1,2,4,8,16,25]) + 稳态 25 帧 + 25 帧左上下文 -> 24 kHz PCM",
+        "tensorShape": "vLLM 标准 CUDA 首窗 4 帧，SGLang 未覆盖的窗口为 10 帧。两者都按窗生成波形。",
         "vllm": {
             "component": "Generation Worker (Code2Wav)",
             "symbol": "CUDAGraphDecoderWrapper + precompute_snake_caches() + seq_token_counts",
@@ -517,7 +546,7 @@ TRACE_STEPS = [
             "detail": "大音频发送端可指定 copy=False。积压按整流驱逐，响应前可返回 503，语音 SSE 已开始则发流内错误。",
             "metric": "Qwen3-TTS CustomVoice p95 TTFA 0.03 s [B]",
         },
-        "keyDifference": "vLLM-Omni 通过形状桶 CUDA Graph 与可配置 chunk ramp 压榨高并发声码吞吐；SGLang-Omni 用 priority CUDA stream 同进程分组与 1 GiB 整流驱逐守护音流完整度。",
+        "keyDifference": "vLLM 的 codes.audio 带左上下文长度。SGLang 的普通包可能只有空字典，码本另走流。排查首包要看真实帧数。",
     },
     {
         "id": "S8",
@@ -530,9 +559,9 @@ TRACE_STEPS = [
         "tensorShape": "Text EOS + Audio Finished 集合完成屏障",
         "vllm": {
             "component": "Orchestrator Modality-Set Completion",
-            "symbol": "final-output stage set / _abort_internal_requests (asyncio.shield)",
-            "dataFlow": "仅当 Thinker 文本流与 Code2Wav 音频流全部排空才宣告请求完结并清理 connector key；遵循终态单调性 ORCH-INV-100",
-            "detail": "ASGI 断连经有界 abort 通知已绑定副本，最终 AR 阶段保留已生成前缀返回 finish_reason='abort' 供 VeRL-Omni 续跑。",
+            "symbol": "anyio.CancelScope(shield=True) / _abort_internal_requests",
+            "dataFlow": "普通双输出请求先检查两个出口。若已提交的 Talker 终态统计迟到，异步分块路径可以暂存末条响应。",
+            "detail": "断连时在屏蔽外部取消的作用域中尝试中止，超时后不保证所有资源已回收。",
             "metric": "单请求 FinishReason.ERROR 局部隔离不拖垮集群 [A][B]",
         },
         "sglang": {
@@ -542,7 +571,7 @@ TRACE_STEPS = [
             "detail": "UMMController 交替理解-生成场景支持基于 max_retained_bytes / max_active 的主动卸荷返回 HTTP 503。",
             "metric": "StreamQueue closed 集上限 10,000 裁剪至 5,000 防竞态 [A]",
         },
-        "keyDifference": "vLLM-Omni 的 abort 专为 RL 共置保留截断前缀；SGLang-Omni 明确规定 TP Stage 不中途打断已扇出集合计算以根除 NCCL 死锁。",
+        "keyDifference": "vLLM 要保留最终的用量与结束原因。SGLang 在成功路径上等请求指定的全部终点，流式中间结果可先交付。",
     },
     {
         "id": "S9",
@@ -796,7 +825,7 @@ CONFIG_ITEMS = [
 
     # --- vLLM-Omni CLI & Stage Configs ---
     {"name": "--omni", "framework": "vLLM-Omni", "category": "CLI · 服务入口", "type": "flag", "default": "false", "scope": "vllm serve", "description": "启动 vLLM-Omni OpenAI 兼容多模态 HTTP/SSE/WebSocket 服务入口（AsyncOmniEngine 组合根）。", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式"]},
-    {"name": "--api-server-count", "framework": "vLLM-Omni", "category": "CLI · 水平扩展", "type": "int", "default": "1", "scope": "API Frontend", "description": "启动多个带独立前端和 Orchestrator 的 API 进程共享后端引擎（当前拒绝含 Diffusion 的流水线；多 Stage-0 副本自动切 processor-only cache）。", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
+    {"name": "--api-server-count", "framework": "vLLM-Omni", "category": "CLI · 水平扩展", "type": "int", "default": "1", "scope": "API Frontend", "description": "启动多个带独立前端和 Orchestrator 的 API 进程共享后端引擎（当前拒绝含 Diffusion 的流水线；复制前端在指定 LRU / SHM 发送缓存类型下切换为 processor-only）。", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
     {"name": "async_chunk", "framework": "vLLM-Omni", "category": "配置 · 流式流水线", "type": "bool", "default": "模型级默认", "scope": "Stage / Orchestrator", "description": "开启跨阶段异步分块流水线与 _prewarm_async_chunk_stages 占位预热；2×H100 C=32 降 TTFT 6.74×。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"name": "use_async_omni_output", "framework": "vLLM-Omni", "category": "模型属性 · 执行器", "type": "bool", "default": "初始化 False，按阶段设置", "scope": "Qwen3-Omni 模型内部", "description": "Thinker 和 Talker 初始化分支启用异步物化。它是模型内部属性，不能直接用作通用部署键。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"name": "initial_codec_chunk_frames", "framework": "vLLM-Omni", "category": "配置 · 语音流式", "type": "int", "default": "4", "scope": "Talker→Code2Wav", "description": "首音频包触发声码解码的帧数阈值（4 帧压低首响 TTFP；最新 main 支持 codec_chunk_ramp: [1,2,4,8,16,25]）。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
@@ -1160,8 +1189,10 @@ def main() -> int:
 
     if missing_chapters:
         raise ValueError(f"Missing chapters: {missing_chapters}")
-    for group, keys in {**CHAPTER_SOURCES, **FIGURE_SOURCES}.items():
-        for key in keys.split():
+    figure_sources = figure_references(all_arch_ids)
+    chapter_sources = {k: v.split() for k, v in CHAPTER_SOURCES.items()}
+    for group, keys in {**chapter_sources, **figure_sources}.items():
+        for key in keys:
             if key not in REFERENCES:
                 raise ValueError(f"Unknown source {key} in {group}")
 
@@ -1200,8 +1231,9 @@ def main() -> int:
         "sourceAsOf": "2026-12-25",
         "sourceRevisions": {"vLLM-Omni": VLLM, "SGLang-Omni": SGLANG},
         "references": REFERENCES,
-        "figureSources": {k: v.split() for k, v in FIGURE_SOURCES.items()},
-        "version": "v3.0",
+        "figureSources": figure_sources,
+        "architecture": ARCHITECTURE,
+        "version": "v3.1",
         "title": "全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni",
         "stats": {
             "expectedChapters": expected_count,

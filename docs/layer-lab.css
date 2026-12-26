@@ -560,8 +560,10 @@
   #omni-flow .rail { --indent: 74px; }
   #omni-flow .markers .special { margin-left: 0; }
 }
-@container flow (max-width: 740px) {
+@container flow (max-width: 930px) {
   #omni-flow .detail-mini { display: none; }
+}
+@container flow (max-width: 740px) {
   #omni-flow .reading { gap: 5px 10px; }
   #omni-flow .rail { gap: 9px; }
   #omni-flow .bank h3 small { display: none; }
@@ -1367,4 +1369,33 @@
   .tracer-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .omni-lab-header h1,
   .lab-header h1 { font-size: 17px; }
+}
+
+/* Lab 1 uses one selectable row per stage when chip labels cannot fit side by side. */
+#omni-flow .compact-rail { width: 100%; }
+#omni-flow .compact-rail > * {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 8px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+}
+#omni-flow .compact-rail > div { color: var(--muted); font-weight: 600; }
+#omni-flow .compact-rail button[aria-pressed="true"] {
+  color: var(--cobalt);
+  background: color-mix(in srgb, var(--cobalt) 10%, var(--paper));
+}
+#omni-flow .increment { white-space: normal; flex-wrap: wrap; }
+#omni-flow :is(.increment,.insight,.extra,.selected-layer,.allocation button) { min-width: 0; overflow-wrap: anywhere; }
+@container flow (max-width: 640px) {
+  #omni-flow .expanders { flex-direction: column; align-items: stretch; }
+  #omni-flow .expanders button + button { border-left: none; border-top: 1px solid var(--border); }
+  #omni-flow .allocation { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(130px,100%),1fr)); }
 }

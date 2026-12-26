@@ -53,25 +53,15 @@ vLLM-Omni 覆盖了 38 条图像与视频扩散模型线（[第 02 章](./02_vLL
 2. **注意力边界层：策略与内核正交解耦**。唯一需要跨卡通信的 `Attention.forward` 被一分为二——`attention/selector.py` 只管挑选单卡最快的注意力内核 `AttentionImpl`（FA2 / FA3 / FA4 / FlashInfer / AITER / SDPA / Ascend `FLASH_ATTN`），`attention/parallel/factory.py` 只管实例化五种 `ParallelAttentionStrategy` 之一，仅靠统一的 **`pre_attention()`** 与 **`post_attention()`** 两个钩子挂进前向 `[A]`。
 
 ```mermaid
-flowchart LR
-    subgraph MODEL["模型边界层 (_sp_plan 非侵入式前向钩子)"]
-        IN["blocks.0 / rope / UnifiedPrepare\nSequenceParallelInput\n(split_dim, split_output, auto_pad, clone_shard)"]
-        MID["Transformer 非注意力层\nLinear / Norm / MLP / Modulation\n全程运行在 [B, S/P, D] 零通信"]
-        OUT["proj_out\nSequenceParallelOutput\n(gather_dim, expected_dims)"]
-    end
-
-    subgraph ATTN["Attention.forward 正交双轴"]
-        PRE["ParallelAttentionStrategy.pre_attention()\nUlysses A2A / Ring K-V / AllGather-KV"]
-        IMPL["AttentionImpl (attention/selector.py)\nFA2 / FA3 / FA4 / FlashInfer / SDPA / Ascend FLASH_ATTN"]
-        POST["ParallelAttentionStrategy.post_attention()\n逆向 A2A / FP32 LSE 融合归并"]
-        PRE --> IMPL --> POST
-    end
-
-    IN --> MID --> PRE
-    POST --> OUT
+flowchart TB
+    I["入口按序列切分"] -->|"局部序列"| M["本地 Linear、Norm、MLP"]
+    M -->|"局部 Q / K / V"| P["准备注意力输入"]
+    P -->|"按并行方案交换所需数据"| A["AttentionImpl · 计算注意力"]
+    A -->|"各卡的计算结果"| R["策略层 · 归并或还原布局"]
+    R -->|"回到序列分片"| O["出口汇集序列"]
 ```
 
-> **读图指引**：左侧 `_sp_plan` 只在模型首尾模块切分与还原序列，中间全部 Linear / Norm / MLP 全程零通信；右侧 `Attention.forward` 把“跨卡通信策略”与“单卡最快注意力内核”彻底解耦，换内核不改并行、换并行不改内核 `[A][B]`。
+> **读图时看两个边界。** 模型入口与出口的 `_sp_plan` 管序列分片。注意力内部的交换方式取决于并行策略，单卡使用哪个计算内核由后端选择。这里仅画序列并行的依赖，叠加张量并行时还会有其他通信。 `[A][B]`
 
 <details class="ch02-note">
 <summary>核对 <code>_sp_plan</code> 三大注入模式、Inline 陷阱与五种并行策略类</summary>
@@ -201,21 +191,15 @@ CUDA 版本的流内存操作依赖平台 API。Ascend 路径采用 HCCL 侧流�
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant Main as 计算流 (Main NPU Stream)
-    participant Side as 通信侧流 (torch.npu.Stream)
-
-    Note over Main,Side: 方向 1 (计算流 → 侧流) 允许使用轻量 NPU Event
-    Main->>Main: 计算 Chunk c 注意力输出 O_c
-    Main->>Side: record NPU Event 并在侧流 side.wait_event(evt)
-    Note right of Side: 侧流可以准确观测计算流记录的 NPU Event
-    Side->>Side: 发起 HCCL all_to_all_single(O_c, async_op=True)
-
-    Note over Main,Side: 方向 2 (侧流 → 计算流) 禁止 NPU Event 必须 Work.wait()
-    Side->>Side: 发起 HCCL all_to_all_single(QKV_c+1, async_op=True) 返回 Work
-    Side-->>Main: 调用 Work.wait() (严禁用 side.record_event)
-    Note left of Main: 根因：async_op=True 提交的 HCCL 集合任务不被后续流事件观测
-    Main->>Main: 安全读取 QKV_c+1 并计算 Chunk c+1 注意力
+    participant Main as 计算流
+    participant Side as 通信侧流
+    Side->>Side: 异步提交输入交换
+    Side-->>Main: 各块的 Work 句柄
+    Main->>Main: 等当前块 Work 完成
+    Main->>Main: 算当前块注意力
+    Main->>Side: 输出就绪事件
+    Side->>Side: 等事件再反向交换
+    Main->>Main: 等反向 Work 再取结果
 ```
 
 2. **先判断能否进入重叠分支，再算分块字节数**。[源码](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/attention/layer.py#L1437-L1517)要求 strict Ulysses、U 大于 1、R 等于 1，且未启用分页注意力。形状、掩码、布局和图捕获等检查也要通过。单 HCCS 域每次 HCCL 约 0.2 ms 的开销来自特定测试环境。`[A][B]`

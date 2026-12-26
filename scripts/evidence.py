@@ -69,29 +69,102 @@ REFERENCES = {
     "pacer": code(S,"音频发送时间线","sglang_omni/pipeline/session_delivery.py","183-215","限制发送提前量，不限定生成量"),
 }
 
-# One set per tab. Keep the source with the explanation when a diagram changes.
-FIGURE_SOURCES = {
-    "why":"paper model", "vllm":"report gpuPool", "sglang":"spg weights",
-    "spec-a":"model qconfig profile", "spec-b":"native kvMode async", "chains":"report spg duplex",
-    "rvq":"ratio model encodec", "dualar":"dualBench fish", "thinker-talker":"qconfig mtp projection",
-    "config":"report profile", "orch":"orch pool", "engines":"report",
-    "pool":"pool replicas", "ar2dit":"legacy native kvMode prior", "session":"report vDuplex",
-    "graph":"sweep qconfig", "async":"sweep", "scale":"sweep replicas",
-    "req-batch":"step async", "step-cb":"step perf", "mixfusion":"mixGate mixSetup mixBlog",
-    "modes":"perf report", "cuda":"perf overlap", "ascend":"overlap hccl",
-    "spg":"spg weights mps", "comm":"ipc ipcRead kvSend kvPages", "pr153":"dualBench fish",
-    "arch":"duplex vDuplex", "bargein":"truncate pacer", "commit":"duplex truncate vAck",
-}
+# References for individual handoffs in the architecture reader.
+_QV = "vllm_omni/model_executor/"
+_QS = "sglang_omni/models/qwen3_omni/"
+_VP = _QV + "stage_input_processors/qwen3_omni.py"
+_ORCH = "vllm_omni/engine/orchestrator.py"
+_COORD = "sglang_omni/pipeline/coordinator.py"
+_RB = _QS + "request_builders.py"
+
+REFERENCES.update({
+    "vPlan": code(V, "阶段定义", _QV+"models/qwen3_omni/pipeline.py", "42-105", "出口、输入依赖与不可重算的 Talker 状态"),
+    "vResolve": code(V, "配置合并", "vllm_omni/config/resolver.py", "216-252", "逻辑图和部署覆盖"),
+    "vInit": code(V, "副本初始化计划", "vllm_omni/engine/stage_runtime.py", "1013-1068", "本地 LLM 在创建计划时构建引擎配置"),
+    "vOutput": code(V, "选择出口", "vllm_omni/entrypoints/async_omni.py", "475-547", "终止阶段与输出集合"),
+    "vStart": code(V, "提交与预热条件", _ORCH, "4750-4771", "入口先提交，下游有条件预热"),
+    "vWarm": code(V, "下游占位", _ORCH, "4139-4183", "长度占位与上游定位信息"),
+    "vWait": code(V, "等待块", "vllm_omni/core/sched/omni_scheduling_coordinator.py", "469-548", "挂起、收块及恢复调度"),
+    "vSkip": code(V, "跳过整包转发", _ORCH, "2806-2814", "分块已建立时不重复转交"),
+    "vPrefill": code(V, "合并首块", _VP, "788-858", "普通单轮的首个生成词、特殊分支和合并条件"),
+    "vRows": code(V, "按位置选行", _VP, "90-109", "多模态占位与其他位置的值来源"),
+    "vDecode": code(V, "增量语义", _VP, "864-931", "后续解码分支"),
+    "vCodes": code(V, "码本分块", _VP, "1215-1251", "定长窗、尾包、左上下文、转置及展平"),
+    "vSlot": code(V, "声码器状态槽", _QV+"models/qwen3_omni/codec_stream.py", "178-236", "连续增量和回退条件"),
+    "vEnd": code(V, "出口与阶段终态", _ORCH, "2744-2785", "pending_final_output 的保留条件"),
+    "vDrain": code(V, "补发结果", _ORCH, "2859-2866", "补齐终态后的输出"),
+    "vRoute": code(V, "本地副本选择", "vllm_omni/engine/stage_pool.py", "1230-1274", "先检查可复用的绑定"),
+    "vPin": code(V, "登记与回滚", "vllm_omni/engine/stage_pool.py", "1786-1864", "核对绑定、注册输出处理器、提交和异常路径"),
+    "vReserve": code(V, "KV 就绪检查", "vllm_omni/diffusion/sched/base_scheduler.py", "237-290", "预留、复查与提交"),
+    "vRelease": code(V, "KV 释放条件", "vllm_omni/diffusion/sched/base_scheduler.py", "686-705", "不支持异步延长释放"),
+    "vFence": code(V, "取消轮次", "vllm_omni/engine/duplex/session/engine_session.py", "478-496", "旧轮次标识与新 epoch"),
+    "vEmit": code(V, "输出校验", "vllm_omni/engine/duplex/session/emitter.py", "212-242", "输出与域终止事件的不同处理"),
+    "sPlan": code(S, "语音阶段拓扑", _QS+"config.py", "270-330", "默认进程分组与同卡共置配置"),
+    "sStart": code(S, "普通 speech 配置", _QS+"config.py", "448-475", "设备与起跑所需的文本块数量"),
+    "sTalk": code(S, "Talker 的两条边", _QS+"config.py", "214-244", "普通投递、码本流和合并参数"),
+    "sRoute": code(S, "准入与绑定", _COORD, "1085-1148", "请求容量、终点集合、进程副本"),
+    "sSubmit": code(S, "提交入口", _COORD, "1174-1188", "包含代次的 SubmitMessage"),
+    "sJoin": code(S, "按输入选分支", _RB, "211-279", "活跃编码器、终点与等待集合"),
+    "sProject": code(S, "分目标投影", _RB, "405-446", "完整特征和位置元数据的分工"),
+    "sStream": code(S, "语义流", _RB, "1168-1235", "首块隐藏行、位置与后续单个 token"),
+    "sReady": code(S, "起跑条件", _QS+"talker_scheduler.py", "83-128", "可用文本块、上游结束与极短回复"),
+    "sRows": code(S, "帧合并", _QS+"talker_model_runner.py", "177-233", "逐行发出与后续合并"),
+    "sFeedback": code(S, "下一帧输入", _QS+"talker_model_runner.py", "661-710", "本地反馈等待文本，流尾允许填充"),
+    "sEnvelope": code(S, "声码器普通包", _RB, "319-325", "空数据或 NO_SPEECH 标记"),
+    "sWindow": code(S, "解码窗配置", _QS+"components/code2wav_scheduler.py", "1535-1545", "未覆盖参数的窗口长度"),
+    "sYield": code(S, "流式返回", _COORD, "996-1033", "中间流和完成消息"),
+    "sDone": code(S, "收齐出口", _COORD, "1496-1556", "成功路径的终态聚合"),
+})
 
 # Topic-level reading lists are explicitly labelled as such, never as claim-level proof.
 CHAPTER_SOURCES = {
-    "00":"paper report spg duplex weights gpuPool", "00B":"model qconfig sweep native kvMode mixGate spg",
-    "01":"model qconfig mtp ratio encodec fish", "02":"paper report orch pool profile",
+    "00":"vPlan vPrefill vCodes sPlan sJoin sStream sReady model paper report spg", "00B":"model qconfig sweep native kvMode mixGate spg",
+    "01":"model qconfig mtp ratio encodec fish", "02":"vPlan vInit vWarm vWait vEnd paper report orch pool profile",
     "03":"report replicas legacy native kvMode kvRunner prior pack gpuPool",
     "04":"sweep qconfig profile mtp projection replicas", "05":"step async perf mixBlog",
     "06":"mixPaper mixBlog mixGate mixSetup", "07":"perf overlap hccl",
-    "08":"spg mps weights cycle", "09":"spg cycle backlog speechError",
+    "08":"spg mps weights cycle", "09":"sRoute sJoin sProject sStream sReady sDone spg cycle backlog speechError",
     "10":"spg ipc ipcRead kvSend kvPages fish dualBench", "11":"duplex truncate pacer vDuplex vAck",
     "12":"report spg weights gpuPool kvMode ipc kvSend vDuplex vAck duplex",
     "附录":"qconfig encodec replicas weights mps mixGate overlap kvMode kvSend duplex truncate",
 }
+
+REFERENCES.update({
+    "sChat": code(S, "Chat 默认模态", "sglang_omni/serve/openai_api.py", "1470-1475", "未指定时选择文本"),
+    "sReplicas": code(S, "进程绑定", "sglang_omni/pipeline/replicas.py", "325-356", "按复制进程选择和投影"),
+    "sGeneration": code(S, "代次校验", "sglang_omni/pipeline/stage/runtime.py", "3550-3584", "迟到信息与当前请求"),
+    "sMerge": code(S, "输入汇合", "sglang_omni/pipeline/stage/input.py", "72-117", "动态确定等待集合"),
+    "sTail": code(S, "排空声码器", "sglang_omni/scheduling/streaming_vocoder.py", "386-416", "尾部音频和结束结果"),
+    "vRequest": code(V, "整批兼容键", "vllm_omni/diffusion/sched/request_scheduler.py", "100-165", "静态请求波次与兼容性"),
+    "vStep": code(V, "逐步准入", "vllm_omni/diffusion/sched/step_scheduler.py", "123-206", "预算、阶段和进度更新"),
+    "vQueue": code(V, "队首检查", "vllm_omni/diffusion/sched/base_scheduler.py", "214-236", "不兼容时停止"),
+    "vCE": code(V, "CUDA 块交换", "vllm_omni/diffusion/attention/parallel/ulysses_ce_overlap.py", "165-254", "本卡行、远端信号和输入输出流"),
+    "vNPU": code(V, "NPU 块交换", "vllm_omni/diffusion/attention/parallel/ulysses_overlap_npu.py", "130-181", "HCCL 异步提交、等待与事件"),
+})
+
+REFERENCES.update({
+    "sLocal": code(S, "本地码本事件", _QS+"talker_model_runner.py", "235-256", "同进程 codes_ready_event"),
+    "sChoose": code(S, "流传输分支", "sglang_omni/pipeline/stage/runtime.py", "3180-3225", "本地、小包和直接 IPC"),
+    "sAck": code(S, "确认与本地完成", "sglang_omni/comm/engine.py", "1231-1245", "ACK 和本地完成"),
+    "sFishHead": code(S, "Fish 帧内解码", "sglang_omni/models/fishaudio_s2_pro/sglang_model.py", "386-425", "主干到帧内解码"),
+    "sFishOut": code(S, "Fish 反馈", "sglang_omni/models/fishaudio_s2_pro/model_runner.py", "50-78", "每帧输出与反馈"),
+    "sBridge": code(S, "会话入口", "sglang_omni/serve/realtime/session_bridge.py", "279-346", "会话和音频单元"),
+    "sInbox": code(S, "有界队列", "sglang_omni/pipeline/session_graph.py", "935-968", "节点入队与过滤"),
+    "sControl": code(S, "会话控制", "sglang_omni/serve/realtime/session_bridge.py", "368-392", "取消与截断"),
+    "sInterrupt": code(S, "级联中断", "sglang_omni/models/streaming_cascade/dialog.py", "1035-1071", "级联回复中断"),
+    "sFence": code(S, "轮次清理", "sglang_omni/pipeline/session_graph.py", "508-545", "按轮清除"),
+    "sCut": code(S, "历史截断", "sglang_omni/models/streaming_cascade/dialog.py", "1135-1171", "级联历史截断"),
+    "sPrefix": code(S, "已播前缀", "sglang_omni/models/streaming_cascade/dialog.py", "79-91", "时间与文本边界"),
+})
+
+REFERENCES.update({
+    "vSPShape": code(V, "并行布局", "vllm_omni/diffusion/attention/parallel/ulysses_allgather.py", "29-53", "Ulysses 与 AllGather-KV 布局变换"),
+    "vMinChunk": code(V, "单块阈值", "vllm_omni/diffusion/attention/layer.py", "490-496", "等分路径每块 3 MiB"),
+    "vBatchKey": code(V, "静态批参数", "vllm_omni/diffusion/sched/interface.py", "109-142", "组批兼容键与总步数"),
+    "vNPUWait": code(V, "侧流等待", "vllm_omni/diffusion/attention/parallel/ulysses_overlap_npu.py", "17-27", "区分 Event 和 Work.wait"),
+    "vRequestDone": code(V, "整批结果回传", "vllm_omni/diffusion/sched/request_scheduler.py", "231-263", "终态与实际结果分离"),
+    "vCompatible": code(V, "批次兼容判定", "vllm_omni/diffusion/sched/base_scheduler.py", "789-817", "采样参数键比较"),
+    "fishLoop": code(S, "Fish 帧内与跨帧", "sglang_omni/models/fishaudio_s2_pro/sglang_model.py", "369-409", "码本与语义嵌入合成、慢主干与帧内解码"),
+    "vWav": code(V, "码本还原波形", _QV+"models/qwen3_omni/qwen3_omni_code2wav.py", "449-501", "组号偏移、嵌入求均值与时序解码"),
+    "sWindowReady": code(S, "声码器首窗条件", _QS+"components/code2wav_scheduler.py", "488-554", "首帧接收与首窗判定"),
+})

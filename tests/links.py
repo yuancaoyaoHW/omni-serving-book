@@ -41,7 +41,11 @@ for ch in book["chapters"]:
         assert md.count("### Q")==12
         ev = re.search(r'\{"type":"conversation.item.truncate"[^}]+}', md)
         assert ev and set(json.loads(ev[0])) == {"type","event_id","item_id","content_index","audio_end_ms"}
-assert len(book["figureSources"]) == 30
+assert len(book["architecture"]) == book["stats"]["totalArchBlueprints"] == 11
+tabs = [t for fig in book["architecture"].values() for t in fig["tabs"]]
+assert len(tabs) == len(book["figureSources"]) == 33
+for tab in tabs:
+    assert set(book["figureSources"][tab["id"]]) == {k for step in tab["steps"] for k in step["refs"]}
 assert all(book["references"][i]["url"].startswith("https://") for refs in book["figureSources"].values() for i in refs)
 config_urls = json.loads(args.configs.read_text()) if args.configs else []
 scope = set(links + config_urls + [row["url"] for row in book["references"].values()])

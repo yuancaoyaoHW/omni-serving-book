@@ -1,12 +1,12 @@
 # 第 04 章：Qwen3-Omni 多阶段推理六层优化复盘
 
-## 1. 同一套三阶段语音模型，怎么从“卡顿慢于实时”压榨出 `5.42×` 吞吐？
+## 1. 同一套三阶段语音模型，怎么从“卡顿慢于实时”达到 `5.42×` 吞吐？
 
 **在 3 张 GPU、64 路并发的 Seed-TTS EN 实验中，平均音频 RTF 从 1.15 降到 0.47，首包延迟从 5.884 秒降到 0.632 秒。** 这些数字来自[官方复盘图 7–9](https://vllm.ai/blog/2026-07-01-qwen3-omni-optimization)的五档配置。第六项热路径优化另用长上下文单请求评估。`[B]`
 
 **先看相邻配置的变化，再算累计收益。**
-- **起点（L1 Batch）**：刚拆开三阶段并开了批处理，吞吐只有 `2.16 req/s`，用户要干等 **`5.88 秒`** 才听到第一个音节，且 `RTF = 1.15 > 1.0`（生成跟不上播放）`[B]`；
-- **L2 差异化 CUDA Graph**：三阶段各套不冲突的图捕获方案，干掉高频小步的 Python 发射税，吞吐一口气暴涨 **`+299%`**（`2.16 → 8.60 req/s`），RTF 首次跌破 1.0（`0.59`）`[B]`；
+- **起点（L1 Batch）**：刚拆开三阶段并开了批处理，吞吐只有 `2.16 req/s`，用户要等 **`5.88 秒`** 才听到第一个音节，且 `RTF = 1.15 > 1.0`（生成跟不上播放）`[B]`；
+- **L2 差异化 CUDA Graph**：三阶段各套不冲突的图捕获方案，干掉高频小步的 Python 发射税，吞吐提升 **`+299%`**（`2.16 → 8.60 req/s`），RTF 首次跌破 1.0（`0.59`）`[B]`；
 - **L3 Async Chunk 异步分块**：打破整段屏障，首块只需 `4` 帧就开播，TTFP 断崖式暴降 **`−77%`**（`2790 → 655 ms`）——**但监控却抓到一个反常回弹：RTF 居然从 `0.59` 倒退回 `0.63`！** `[B]`
 - **L4 Async Output**。图 5 追踪窗口内的 Talker 步间空隙由约 2.8 ms 降至 41 µs。另在并发扫描中，C=64 的平均 RTF 降至 0.47，吞吐增至 11.3 req/s。`[B]`
 - **L5 选择性副本**。Thinker 保持一份，下游两个阶段各扩为两份，吞吐达 11.7 req/s，比 L4 高约 3.5%，为 L1 的 5.42 倍。`[B][D]`
@@ -100,21 +100,10 @@
 
 ```mermaid
 flowchart TB
-    subgraph S0["Stage 0 · Thinker (LLM_AR)"]
-        G0["外层: CUDAGraphWrapper\n(enforce_eager=False)\n消除 AR 解码 Python 发射税"]
-    end
-
-    subgraph S1["Stage 1 · Talker (LLM_AR + 5L MTP)"]
-        G1A["外层: CUDAGraphWrapper\n捕获 Talker 外层解码循环"]
-        G1B["内层 5L Code Predictor\ntorch.compile(dynamic=False,\nepilogue_fusion=False)\n默认 use_cuda_graphs=False 防嵌套冲突"]
-        G1A --> G1B
-    end
-
-    subgraph S2["Stage 2 · Code2Wav (ConvNet)"]
-        G2A["内层: CUDAGraphDecoderWrapper\n按 (B, Q, F) 形状桶捕获\n(含首块小帧桶)"]
-        G2B["录图前: precompute_snake_caches()\n移出 SnakeBeta 缓存计算\n流式直走 chunked_decode_with_cudagraph"]
-        G2A --> G2B
-    end
+    T["Thinker · 外层图"] -->|"首块与后续语义"| A["Talker · 外层图"]
+    A -->|"隐藏态与首组码"| P["帧内预测器 · 编译"]
+    P -->|"补全其余 15 组"| B["按窗口组装码本"]
+    B -->|"按帧数选择形状桶"| C["声码器解码图"]
 ```
 
 这里有两个极其关键的工程细节，是线上踩过坑才换来的经验 `[A][B]`：
@@ -128,7 +117,7 @@ flowchart TB
 
 ### 3.3 第 3 层：Async Chunk 跨阶段异步分块流水（PRs `#727, #951, #1656`）
 
-- **痛点（Why）**：虽然吞吐涨了 4 倍，但 `c=64` 下用户依然要干等 **`2.79 秒`**（`c=1` 也要等 `745 ms`）才能听到第一个音节！根源在于阶段间依然是**全量屏障同步（barrier-synchronized）**：Talker 必须傻等 Thinker 把整段文本写完才开工，Code2Wav 必须傻等 Talker 把整段语音码本吐完才开始合波——哪怕生成首段可听音频只需要区区 **4 帧** codec。
+- **痛点（Why）**：虽然吞吐涨了 4 倍，但 `c=64` 下用户依然要等 **`2.79 秒`**（`c=1` 也要等 `745 ms`）才能听到第一个音节！根源在于阶段间依然是**全量屏障同步（barrier-synchronized）**：Talker 需要等 Thinker 把整段文本写完才开工，Code2Wav 需要等 Talker 把整段语音码本吐完才开始合波——哪怕生成首段可听音频只需要区区 **4 帧** codec。
 - **机制（How）**：把“整段接力”改造成“流水线并行咬合” `[A][B]`：
   1. **下游预热**。[Orchestrator](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L3978-L4014)预先提交下游占位请求，让建档和选路与上游计算重叠。若请求只返回文本，不必预热语音阶段。
      - 占位 token 用于长度估计。物理页准入受调度与实时容量制约，不能把预热时间视为全部 KV 已经分配完成的时间。
@@ -139,7 +128,7 @@ flowchart TB
   3. **计算与 IO 异步解耦**：`OmniRunnerDataPlane` 以 `{external_req_id}_{stage_id}_{chunk_id}` 为键在后台线程异步执行 `OmniConnector.put()/get()`，凭 `OmniConnectorOutput` 通知 `OmniSchedulingCoordinator` 唤醒就绪请求；等待数据的请求绝不阻塞同阶段其它就绪请求；
   4. **高并发微批护栏（`design/feature/async_chunk/`）**：在极端高并发下，新到的单条小块可能频繁把连续 decode 步打散成低效混合 prefill 步，Connector `extra` 提供 `ar_prefill_admission_min_batch` / `ar_prefill_admission_max_wait_ms` / `ar_prefill_admission_min_running` 与统一的 `generation_min_batch_size` / `generation_max_wait_ms` 用于聚拢微批 `[A][B]`。
 - **收益（Payoff）**：这是前五档中**单层 TTFP 降幅最大**的一步！
-  - 3-GPU Sweep（`c=64`）：Mean Audio TTFP 从 `2790 ms` 断崖式暴降至 **`655 ms`（`−77%`）**，`c=1` 从 `745 ms` 压至 **`129 ms`**；吞吐再增 `+8%`（`8.60 → 9.30 req/s`）`[B]`；
+  - 3-GPU Sweep（`c=64`）：Mean Audio TTFP 从 `2790 ms` 降至 **`655 ms`（`−77%`）**，`c=1` 从 `745 ms` 压至 **`129 ms`**；吞吐再增 `+8%`（`8.60 → 9.30 req/s`）`[B]`；
   - 补充独立消融印证：在 [H800 独立实验](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/feature/async_chunk.md?plain=1#L39-L55)（CUDA Graph 开，100→100+audio，50 prompts）上，`async_chunk` 在 `c=1` 将 TTFP 从 `6459.34` 砍至 `522.99 ms`（**`−92%`**），`c=10` 从 `13410.44` 砍至 `1628.88 ms`（**`−87.9%`**）、E2EL 降 `17%` `[B]`；在 [技术报告表 6](https://arxiv.org/html/2610.09307v1#S5.T6)（2× H100, Fixed-Len-2500/900）上，$C=32$ 下关闭 `async_chunk` 会引发级联排队，使 TTFT 暴涨 **`6.74×`**（`507.8 → 3420.1 ms`）、E2EL 恶化 **`1.88×`**（`72.63 → 136.62 s`）`[B][C]`。
   - 在三卡 C=64 下，Mean Audio RTF 从 0.59 回升至 0.63。要定位原因，应查看步间时间线，不能从 RTF 单独反推某段 GPU 空闲的长度。
 
@@ -153,34 +142,24 @@ flowchart TB
   - **Profiler 实测（Figure 5）**：连续 Talker 解码步间的 GPU 空闲气泡从 **`~2.8 ms` 压缩至 `~41 µs`（紧凑约 `68×`）** `[B]`！
   - **3-GPU Sweep（`c=64`）**：不仅彻底收复第 3 层的 RTF 反弹，还反超一大截——吞吐从 `9.30` 跃升至 **`11.3 req/s`（`+22%`）**，Mean Audio RTF 从 `0.63` 暴降至 **`0.47`（`−25%`）**，TTFP 也顺势微降至 **`631 ms`（`−4%`）** `[B]`！
 
-以下时序图示意标准 4 帧首块路径。控制面预热下游，数据面异步交接，实际时长取决于调度、窗口与批大小。`[A][D]`
+以下时序图取标准 CUDA 的两个完整窗口。实线表示输入与载荷交接，虚线表示预提交或回传。预提交在[入口提交](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L4750-L4771)之后。图省略中间的重复语义块，各行的纵向间隔不代表耗时。`[A][D]`
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant Orch as Orchestrator (Control Plane)
-    participant T0 as Stage 0: Thinker (AR GPU)
-    participant W0 as NativeOutputWorker + DataPlane
-    participant Conn as SharedMemoryConnector
-    participant K1 as Stage 1: Talker (AR GPU)
-    participant C2 as Stage 2: Code2Wav (CUDAGraph)
-
-    Orch->>K1: _prewarm_async_chunk_stages (zero placeholder -> WAITING_FOR_CHUNK)
-    Orch->>C2: _prewarm_async_chunk_stages (zero placeholder -> WAITING_FOR_CHUNK)
-    Orch->>T0: Submit real multimodal prompt (Stage 0)
-    T0->>W0: Chunk 0 prefill snapshot -> ring buffer slot (non-blocking)
-    T0->>T0: Start next Thinker step when ready
-    W0->>Conn: Async D2H + put(key=ext_id_0_0)
-    Conn-->>K1: Deliver chunk after input becomes ready
-    K1->>K1: Project text and multimodal rows
-    K1->>Conn: Async publish first 4 codec frames (initial_codec_chunk_frames=4)
-    Conn-->>C2: Wake Code2Wav -> chunked_decode_with_cudagraph (small initial bucket)
-    C2-->>Orch: Stream first PCM packet
-    loop Steady-state streaming (chunk_size=1 text / 25 codec frames + 25 left ctx)
-        T0->>W0: O(1) single-row embed.decode -> async publish
-        K1->>Conn: Publish next 25-frame chunk
-        C2-->>Orch: Trim left context & stream continuous audio chunks
-    end
+    participant O as 编排器
+    participant T as Thinker
+    participant A as Talker
+    participant C as Code2Wav
+    O->>T: 先提交输入
+    O-->>A: 登记等待
+    O-->>C: 登记等待
+    T->>A: 首块向量和词号
+    Note over T,A: 传输与计算可重叠
+    A->>C: 交付首窗 4 帧
+    C-->>O: 第一段波形
+    T->>A: 后续语义增量
+    A->>C: 4 帧历史与 25 帧新增
+    C-->>O: 只输出新增的声音
 ```
 
 **微批与斜坡配置。** 线上可调 `ar_prefill_admission_min_batch` 和 `generation_max_wait_ms` 等参数，观察合批收益和等待代价。[标准 CUDA 平台覆盖](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe.yaml#L117-L124)清空斜坡并关闭 Talker 直出首帧。[单 H200 专用配置](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe_h200.yaml#L29-L40)使用 `[1, 2, 4, 8, 16, 25]` 并开启首帧路径。固定序列不测量用户端缓冲水位。`[A]`

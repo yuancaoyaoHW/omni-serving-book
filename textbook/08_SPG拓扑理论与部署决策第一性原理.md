@@ -86,20 +86,17 @@
 用这三个特征生成候选部署方案，再用本地压测筛选。
 
 ```mermaid
-flowchart TD
-    START["输入: 模型逻辑模块集合与依赖边"] --> Q1{"边依赖是否为\nPer-step Feedback?"}
-    Q1 -->|"是 (如 Talker ↔ Code Predictor)"| A1["向内融合为单一 Stage\n(Feedback-Coupled Fusion)"]
-    Q1 -->|"否 (One-shot / Bufferable Stream)"| Q2{"阶段是否饱和 GPU?\n(计数器 + 调频检验)"}
-    Q2 -->|"Host-Bound (GPU 大量空闲)"| Q3{"单卡剩余 VRAM 能否\n容纳多份常驻状态?"}
-    Q3 -->|"能"| A2["同卡复制\n先按独立权重预算"]
-    A2 --> M["CUDA 设备可评估 MPS"]
-    A2 --> IPC{"共享白名单与布局通过？"}
-    IPC -->|"是"| W["可选 IPC 共享只读权重"]
-    IPC -->|"否"| P["各副本保留完整权重"]
-    Q3 -->|"不能 (需多阶段共置同卡)"| A3["进程分组 / 优先级流\n(Process Grouping) 或 Stage Offload"]
-    Q2 -->|"Device-Bound (SM/HBM 已饱和)"| Q4{"单副本显存/算力是否\n超过单张 GPU?"}
-    Q4 -->|"未超单卡但吞吐不足"| A4["跨卡多副本复制\n(Cross-GPU Replication:\nnum_replicas > 1)"]
-    Q4 -->|"超出单卡或需压低单请求延迟"| A5["张量并行 TP (tp_size > 1)\n+ EPD 阶段分离"]
+flowchart TB
+    F{"每步都要反馈？"} -->|"是"| A["先试融合反馈循环"]
+    F -->|"可以缓冲"| B{"设备已饱和？"}
+    B -->|"主机受限"| C{"多份状态放得下？"}
+    C -->|"否"| G["共置或卸载"]
+    C -->|"是"| R["试同卡多副本"]
+    R -->|"内核可并发"| M["单测 MPS"]
+    R -->|"白名单和布局允许"| I["单测权重共享"]
+    B -->|"计算或带宽受限"| D{"单卡能承载？"}
+    D -->|"能，需增吞吐"| E["跨卡复制"]
+    D -->|"容量不足"| P["张量并行或拆分"]
 ```
 
 ---

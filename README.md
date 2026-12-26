@@ -3,9 +3,15 @@
 > 从模型的计算特征出发，比较阶段切分、进程与设备放置、队列、跨阶段通信和会话状态。面向推理系统研发及多模态服务工程师。
 > 本版按载荷与实际配置区分语音连续表示、普通 IPC 消息、注册 KV 页和视觉先验。图表数字沿用原作者的实验条件，容量推演和交互示例均需在目标部署上验证。
 
-> **在线电子书（GitHub Pages · 线上发布版）**：[https://yuancaoyaohw.github.io/omni-serving-book/](https://yuancaoyaohw.github.io/omni-serving-book/)（默认亮色纸感阅读体验并支持暗色切换，内置 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧常驻系统定位雷达、证据分级过滤、`10` 张分步故事板 SVG 架构蓝图、`8` 个极简交互原理微模型、`6` 大全屏工程实验室、Mermaid 缩放灯箱与术语悬浮速查卡）
+> **在线电子书（GitHub Pages · 线上发布版）**：[https://yuancaoyaohw.github.io/omni-serving-book/](https://yuancaoyaohw.github.io/omni-serving-book/)（默认亮色纸感阅读体验并支持暗色切换，内置 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧常驻系统定位雷达、证据分级过滤、`11` 幅可逐步检查的 SVG 架构图、`8` 个极简交互原理微模型、`6` 大全屏工程实验室、Mermaid 缩放灯箱与术语悬浮速查卡）
 
-**当前分支 v3.0**　请打开 [本地阅读器](docs/index.html) 查看本次修订，线上版本以实际部署为准。
+**本版 v3.1**　请打开 [本地阅读器](docs/index.html) 查看本次修订，线上版本以实际部署为准。
+
+## 怎样读架构图
+
+第一幅图跟踪同一条 Qwen3-Omni 语音请求。切到 vLLM-Omni 或 SGLang-Omni，可以在模块依赖和交接顺序间切换。点编号查看实际传递的字段、何时能继续、这样分工的理由和对应源码。键盘可用左右键切换页签，Tab 选中编号，Enter 或空格展开。时序按依赖排列，纵向距离不代表运行时间。
+
+从 [02](./textbook/02_vLLM-Omni演进与Stage_Graph范式.md) 和 [03](./textbook/03_vLLM-Omni副本池_跨Stage传输与Session控制.md) 读 vLLM 的预提交和分块，从 [09](./textbook/09_SGLang-Omni源码调用链与Pipeline内部机制.md) 和 [10](./textbook/10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) 读 SGLang 的汇合和通信。两套实现的设计取舍见 [12](./textbook/12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)。
 
 ## 证据分级与资料基线
 
@@ -28,7 +34,7 @@
 ## 全书目录（5 篇 15 章）
 
 ### 总览与因果骨架
-- [00 总览与技术地图](./textbook/00_总览与技术地图.md)（14 项核心资料总目 · 2026 双框架演进时间线 · 4 角色阅读路线 · `omni-landscape` 蓝图）
+- [00 总览与技术地图](./textbook/00_总览与技术地图.md)（同一请求的两条输出路径、两套模块图与时序、短回复排查、14 项核心资料）
 - [00B 全栈因果地图与单请求解剖标本](./textbook/00B_全栈因果地图与单请求解剖标本.md)（8 条全栈因果传导链 `C1–C8` · Qwen3-Omni 与 HunyuanImage-3.0 统一单请求标本 · 10 条核心 ADR）
 
 ### 第一篇 · 模型计算特征与第一性原理
@@ -74,11 +80,30 @@ omni-serving-book/
 │   ├── app.css                # 暗/亮双主题阅读器与组件样式
 │   ├── layer-lab.css          # 全屏工程实验室布局与控件样式
 │   ├── app.js                 # 阅读器核心引擎（Markdown/KaTeX/Mermaid/搜索/路由）
-│   ├── arch_diagrams.js       # 10 张纯代码精绘交互式 SVG 架构蓝图
+│   ├── arch_diagrams.js       # 11 幅 SVG 的模块依赖、时序和交接详情
 │   ├── widgets.js             # 8 个正文交互式原理微模型
 │   ├── labs.js                # 6 大全屏交互式工程实验室
 │   ├── data/book_data.js      # scripts/build_site.py 生成的离线统一数据包
 │   └── vendor/                # 全离线前端依赖（marked / katex / hljs / mermaid）
 └── scripts/
-    └── build_site.py          # 确定性构建脚本（textbook/*.md → docs/data/book_data.js）
+    ├── architecture.py        # 图的数据结构和双框架主线，另见 arch_*.py
+    ├── evidence.py            # 按源码文件与行号固定引用
+    └── build_site.py          # 从 Markdown 和图数据生成离线阅读器
 ```
+
+
+## 回归检查
+
+在书仓库根目录执行。页面测试使用 Node、Playwright 与 Chrome，默认读取本地文件。传入发布根地址作为 `BOOK_URL` 可检查线上交互和几何，`reader.cjs` 接受位置参数 URL。设置 `DARK=1` 可复查阅读器和架构图的暗色界面。
+
+```sh
+python3 scripts/build_site.py
+node tests/reader.cjs
+node tests/architecture.cjs
+node tests/geometry.cjs
+LINK_REPORT=/tmp/omni-configs.json node tests/interactions.cjs
+python3 tests/links.py --configs /tmp/omni-configs.json
+python3 tests/handoffs.py --download /tmp/omni-handoffs
+```
+
+若已备好上游快照，在 `tests/links.py` 增加 `--snapshot` 和 `--arxiv` 可校验文件行范围与论文锚点。交接测试验证固定输入下的路由、等待条件和分块，用轻量对象模拟张量。它不测设备速度或音质。

@@ -102,17 +102,14 @@ $$t_{\text{play}} \;(\text{已播放}) \le t_{\text{emit}} \;(\text{已送出}) 
 加上“客户端播放进度 $\to$ 对齐器 $\to$ Dialog”的回传路径后，流水线变成了**带环有向图**。如果所有边都用“满则反压阻塞”的有界队列，就可能发生循环等待：下游出站反馈队列满而阻塞等 Dialog 消费旧进度，无法读取前向回复；Dialog 前向输出队列满而阻塞等下游消费回复，无法去读反向反馈——双向锁死 `[B][D]`！
 
 ```mermaid
-flowchart LR
-    subgraph DEADLOCK["反例: 全部采用阻塞有界队列 → 环路死锁"]
-        direction LR
-        D1["Dialog / LLM\n(前向输出队列已满, 阻塞等待下游消费)"] -->|"阻塞写: 回复流 (满)"| P1["TTS / Player / Aligner\n(反向进度队列已满, 阻塞等待上游消费)"]
-        P1 -->|"阻塞写: played_progress (满)"| D1
+flowchart TB
+    subgraph BAD["两边都阻塞时"]
+        A["对话模型"] -->|"等语音队列腾空"| B["播放器"]
+        B -->|"等进度队列腾空"| A
     end
-
-    subgraph SAFE["SGLang-Omni 解法: 有类型边语义分离"]
-        direction LR
-        D2["Dialog / LLM"] -->|"可靠有序边 (不可静默丢弃)\n回复内容与取消信号"| P2["TTS / Player / Aligner"]
-        P2 -.->|"drop-oldest 非阻塞覆盖边\n新 played_progress 直接覆写旧值"| D2
+    subgraph GOOD["按消息内容分开处理"]
+        C["对话模型"] -->|"回复按序交付"| D["播放器"]
+        D -.->|"队满时淘汰最旧进度"| C
     end
 ```
 

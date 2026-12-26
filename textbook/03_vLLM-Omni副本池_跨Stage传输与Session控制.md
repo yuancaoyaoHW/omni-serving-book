@@ -1,18 +1,44 @@
 # 第 03 章：vLLM-Omni 副本池、跨 Stage 传输与 Session 控制
 
-## 1. 为什么多加一张卡反而更慢？跨阶段究竟传什么？
+## 1. 为什么同一条语音请求不能每一帧都换一张卡？
 
-**先确认各阶段传递的数据和持有的状态，再根据吞吐、等待与显存选择部署。** 下游复制能增加服务能力，也会改变交接开销。同样是 AR 接 DiT，有的模型传离散视觉先验，有的模型转移注意力 KV。`[A][B]`
-
-**两组基准和一个量级估算**
-- **融合部署**。在 [H200、Seed-TTS English 的 Qwen3-TTS 实验](https://arxiv.org/html/2610.09307v1#S5.T8) 中，单卡融合吞吐为双卡分离的 1.20–2.61 倍。Custom/default 在 C=64 时从 234.6 升至 612.1 audio s/s，首包中位数从 121.3 降至 29.1 ms。`[B]`
-- **下游复制**。Qwen3-Omni 在 H100 上把 Talker 与 Code2Wav 都扩为两个副本。C=8 的 RTF 改善，C=32 却由两卡的 0.630 升至三卡的 0.732。要解释原因，还需检查上游准入、实际批大小与跨阶段等待。`[B][D]`
-- **KV 大小**。假设每 token 的 KV 占 128 KiB，则 2,048 个 token 对应 256 MiB。该教学假设不代表 HunyuanImage 的固定规格。`[D]`
-
-先通过下方交互式架构蓝图，一屏看透本章的三大生产支柱——**`StagePool` 水平副本池、跨范式 `AR → DiT` Paged KV 与 Session / VeRL-Omni 控制延伸**：
+接着[第 02 章的请求 R](./02_vLLM-Omni演进与Stage_Graph范式.md)。Thinker 还在生成文字，Talker 的副本 1 已经算出了第一帧。这时副本 0 空了，能让它直接接手第二帧吗？先看上一帧留下了什么，再看阶段池如何记录这些状态的位置。
 
 ```arch:vllm-pool-ar2dit-kv
 ```
+
+### 1.1 跟着第一块数据读两条边
+
+这里继续用 Qwen3-Omni-30B-A3B-Instruct、普通单轮输入和标准 CUDA 部署，假定没有工具调用、续传和推测解码。下文以 `R` 表示传输层解析出的外部请求标识。示例中的块号从零开始，省略传输后端可能增加的命名空间。
+
+**第一条边，Thinker 给 Talker 的条件。** 在 [thinker2talker_async_chunk](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L788-L847) 中，只有提示词的首块可能先留在 `request_payload[R]`。Talker 的输入末尾还需要首个生成词的嵌入。如果采样步骤已经给出该嵌入，就直接拼入，否则先等下一步。这样 Talker 不会拿着缺少首词的输入启动。`[A]`
+
+打开发送端的 [_merge_talker_prefill_rows](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L90-L109) 和接收端的 [_get_talker_user_parts](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/qwen3_omni.py#L1888-L1912)，看同一个位置如何写、如何读。
+
+| 用户输入中的位置 | Thinker 保留的行 | Talker 为什么要区分 |
+| :--- | :--- | :--- |
+| 文本词元 | 词嵌入 | 通过 `text_projection` 映射到 Talker 的文本空间 |
+| 视频等多模态占位 | 指定层的隐藏状态 | 占位符 ID 只能标出位置，`hidden_projection` 需要该位置的内容表示 |
+
+因此，普通首块 `R_0_0` 的 [embed.prefill](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L848-L858) 能按行合并两类数据，只传一份主矩阵，并保留 `ids` 和 `meta.prefill_holds_accept_hidden` 等信息。[接收端读这个标志](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/qwen3_omni.py#L1444-L1459)，避免额外索取第二份矩阵。后续普通解码块改传 [embed.decode](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L894-L931)。这项节省只对应合并的矩阵，整包还包括其他字段。`[A]`
+
+**Talker 把一次计算的结果分成两路。** [talker_preprocess_decode](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/qwen3_omni.py#L1815-L1852) 取出上一步的 `last_talker_hidden` 和当前文字条件 `text_step`。[talker_mtp](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/qwen3_omni.py#L1382-L1394) 调用码本预测器，把码本嵌入之和加上 `text_step`，供自身解码使用，同时交出整帧离散码本。若把下一帧随意转给空闲副本，它只有传来的文字条件，缺失上一步的本地状态。仅重放第 0 组码本 ID 也无法恢复完整输入，所以 [Talker 明确禁止抢占后按令牌重算](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/pipeline.py#L79-L90)。`[A]`
+
+### 1.2 第二条边，为什么 29 帧只增加 25 帧声音？
+
+在标准 CUDA 配置里，[通用参数](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe.yaml#L20-L35)规定首块 4 帧、稳态 25 帧、最多 25 帧左上下文。[CUDA 覆盖](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe.yaml#L117-L135)清空了通用斜坡，关闭 Talker 直接输出首帧，并配置 64 个解码状态槽。用 [固定窗口算法](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L1099-L1104)和 [talker2code2wav_async_chunk](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L1215-L1251) 手算一段有 34 个有效帧的回复。以下假设第 34 帧处结束。`[A][D]`
+
+| 传输键 | 本次带上的历史帧 | 本次新增帧 | `left_context_size` | `codes.audio` 中的帧数 |
+| :--- | :--- | :--- | :---: | :---: |
+| `R_1_0` | 无 | 1–4 | 0 | 4 |
+| `R_1_1` | 1–4 | 5–29 | 4 | 29 |
+| `R_1_2` | 5–29 | 30–34 | 25 | 30 |
+
+发送方把帧按码本优先顺序展平，另附左上下文长度、块序号和结束标志。上表累计携带 63 帧，只有 34 帧属于新增内容。左上下文帮助解码器衔接块边界。如果把三个窗口的完整波形直接拼接，前面的声音会重复。`[D]`
+
+Code2Wav [根据请求标识、序号和状态选择路径](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/qwen3_omni.py#L938-L969)。[连续命中状态槽时](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/codec_stream.py#L178-L236)，用 `frames = length - left` 取得新增帧数，只把新增部分复制到图输入。状态槽失配或不可用时，可退回整窗解码，再[按左上下文、上采样倍数和边缘样本裁剪](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/qwen3_omni_code2wav.py#L642-L657)。传输多少帧、实际解码多少帧、最终输出多少采样点应分别统计。`[A]`
+
+**谁保证两个“第 0 块”不会混在一起？** [发送端排队逻辑](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/model_runner/omni_connector_payload_transport.py#L1933-L1979)用外部请求 ID、源阶段号、该生产者的块号组成键。所以 `R_0_0` 装语音条件，`R_1_0` 装离散码本。若适配器返回 `None`，[传输层](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/model_runner/omni_connector_payload_transport.py#L2033-L2072)还要检查请求是否结束。中途没凑足帧就继续等，终止时没有新数据也能发结束标志。否则恰好凑满最后一块的请求可能一直等下一个块。`[A]`
 
 <details class="ch02-note">
 <summary>本章版本基线、系统坐标与 60 秒架构/7 种连接器速查卡</summary>
@@ -25,7 +51,7 @@
 
 **四大核心机制硬约束**
 
-1. **`StagePool` 隔离与路由四级序**：一个逻辑 Stage 对应唯一一个 `StagePool`，**池内各 `EngineCore` 副本间无共享集合通信世界（no shared collective world）**；TP/DP/PP/EP 均封装在单副本内；Ray 退居单副本正交启动器，跨机成员由可选 **`Omni DP Coordinator`** 维护 `[A][B]`。路由严格遵守四级优先级：
+1. **`StagePool` 隔离与路由四级序**：一个逻辑 Stage 对应唯一一个 `StagePool`，**池内各 `EngineCore` 副本间无共享集合通信世界（no shared collective world）**；TP/DP/PP/EP 均封装在单副本内；Ray 退居单副本正交启动器，跨机成员由可选 **`Omni DP Coordinator`** 维护 `[A][B]`。未显式指定副本时，普通选路按以下顺序检查适用条件：
    $$\text{Session Sticky} \;\succ\; \text{Request Binding } (\texttt{\_affinity}) \;\succ\; \text{Inherited Affinity (CFG)} \;\succ\; \text{Load Balancing}$$
 2. **`OmniConnectorBase` 传输契约**。常见操作包括 `put`、`get`、`cleanup` 和 `health`。实际数据是否经主机，取决于载荷格式与内存池。`[A]`
 3. **跨阶段和引擎内 KV**。HunyuanImage 可用旧式整包传输，或者启用原生 KV Connector 导入调度器预留的物理页，二者互斥。单实例内部的 AR–Diffusion KV 由本地块管理器维护。`[A][B]`
@@ -59,39 +85,25 @@
 - **一阶段一池，无共享集合通信世界**：每个逻辑 Stage 拥有且仅拥有一个 `StagePool`，池内管理若干独立 `EngineCore` 副本。**不同副本之间绝对没有共享的 NCCL/HCCL 集合通信世界（no shared collective world across the pool）**——TP、DP、PP、EP 全部收敛在单个 Replica 内部。故障传播范围还取决于是否共享权重和剩余副本状态。
 - **跨节点成员与 Ray 定位**：跨主机部署的远程 Worker 副本成员关系通过可选的 **`Omni DP Coordinator`**（与分布式 Hub）维护；**Ray 退居为单 Replica 内部的正交进程启动器**，不再充当 Stage 级水平扩展的替代品 `[B]`。
 
-### 2.2 为什么不能做无状态 Round-Robin？四级亲和路由与故障局部摘除
+### 2.2 StagePool 什么时候能重新选路？
 
-在全模态服务里，**有状态路由（Stateful Affinity）是正确性底线**：`async_chunk` 预热占位请求必须与后续增量块落到同一副本；多轮/全双工会话的 KV 历史固定驻留在原副本；Diffusion CFG 的正负条件对必须跟随父请求。因此 `StagePool` 严格执行**四级路由顺序** `[A][B]`：
+假设部署了两个 Talker，`R` 已提交给副本 1。随后新请求 `S` 到来，`R` 的客户端又断开连接。先看三个动作分别读取了哪张表。这里的“请求更新”是前端或编排器的追加提交，阶段间的每个码本块仍由第 1 节的传输机制交付。
 
-1. **优先级 1 · `Session Sticky`**：长连接多轮或全双工会话永远锁在原绑定副本；
-2. **优先级 2 · Request Binding**：本地使用 `_request_bindings`，分布式路径以 `_affinity` 记录地址。若既有绑定已失效，重新选路还要满足会话状态的恢复条件。
-3. **优先级 3 · `Inherited Affinity`**：伴随子请求（如 CFG 条件对）自动继承父请求绑定；
-4. **优先级 4 · 新请求负载均衡**：本地部署优先靠共置启发式（交替轮询双 Talker、按负载上限保护共置副卡、按参考音频哈希聚合缓存命中），分布式部署则通过 Hub 拉取健康节点并走最小队列长度均衡 `[A][B]`。
+1. **新请求 S 可以择优选路。** [本地 select_replica_id](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1230-L1274) 在有相应参数时先查会话持有者、已有请求绑定和父请求。均未命中才从存活且可用的副本中选，并写入 `_request_bindings[S]`。[分布式 pick](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L581-L645) 以 `_affinity[S]` 记录输入地址，还会核对 Hub 所见的可服务副本。双 Talker [交替选路有开关和副本集合限制](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1148-L1165)，其余情况可交给配置的负载均衡器。`[A]`
+2. **已准入的 R 需要找到原副本。** [submit_update](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1876-L1906) 未显式指定目标时先查原绑定。某些路径有更强的限制。若多模态缓存键已指向特定副本而提交时副本变了，[submit_initial 会拒绝](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1786-L1804)。因为前端按缓存命中省略的媒体数据，新副本可能从未收到。`[A]`
+3. **取消 R 也要先查绑定。** [abort_requests](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L2248-L2295) 按副本分组，在支持收集前缀的 AR 路径上先以 `commit_state=False` 取得已生成内容和引擎内部 ID，再向仍在线的目标发中止，之后提交输出处理器的清理。若先删 `_request_bindings[R]`，取消操作就可能找不到还在生成语音的副本。`[A]`
 
-**单副本故障会影响哪些请求？** [Orchestrator 的故障分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2136-L2172)会在共享权重模式下终止共享组。独立副本模式中，若本阶段还有存活副本，失败范围主要是绑定到故障副本的请求。若本阶段已无存活副本，经过它的请求均会失败。历史会话丢失后还需考虑[冷启动和显式重置](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1067-L1099)。`[A]`
+**还有一个容易漏掉的失败窗口。** [提交代码](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1823-L1864) 先在输出处理器登记，再调用客户端的 `add_request_async`。发送方收到异常时，引擎有可能已经接单。此时先尝试中止，成功才撤销登记和绑定。中止也失败就保留清理所需的信息，供上层重试。正常结束和取消最终都会通过[编排器的清理路径](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2457-L2475)释放资源。`[A]`
 
-<details class="ch02-note">
-<summary>核对 <code>StagePool</code> 选路源码符号与 3 卡 Qwen3-Omni 单副本宕机演练（Worked Trace）</summary>
+**副本 1 宕机时能让 0 接着说吗？** [Orchestrator 的故障分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2136-L2180)在独立权重模式下摘除副本 1。若 0 仍存活，新请求可以交给它，原来绑定到 1 的在途请求则会失败。若本阶段已无存活副本，已提交至该阶段的请求都会受影响。共享权重模式另有一条终止整个共享组的分支。`[A]`
 
-- **本地部署路径（`StagePool.select_replica_id`）**：无 Hub 时默认存活副本 Round-Robin，另内置三项启发式 `[A]`：
-  - **双副本 Talker**：`_select_talker_replica` 在双副本间交替轮询均衡声学解码；
-  - **共置 Code2Wav 动态分流**：当 Code2Wav 副副本与 Thinker/Talker 共享同一 GPU 时，`select_code2wav_replica` / `_prefer_secondary_code2wav` 综合实时在途与预热负载 `_replica_load()`、副卡上限 `_code2wav_secondary_limit` 以及主副权重 `_code2wav_primary_weight` 动态权衡，防止副卡把同卡上的 Thinker/Talker 显存或 SM 打爆；
-  - **参考音频编码缓存亲和**：`select_reference_replica` 对参考音频计算 **`blake2b` 摘要**，将相同音色参考稳定引导至同一副本提高前缀/参考特征缓存命中率。
-- **分布式部署路径（`StagePool.pick` + `OmniCoordClientForHub` + `LoadBalancer`）**：向 Hub 查询 `UP` 副本（瞬时无可用副本则在 `DISPATCH_WAIT_TIMEOUT_S` 内有界等待重试），再委托 `vllm_omni/distributed/omni_coordinator/load_balancer.py` 中的 `LoadBalancingPolicy`（`RandomBalancer` / 线程安全 `RoundRobinBalancer` / 选最小 `queue_length` 的 `LeastQueueLengthBalancer`）选点并立即写入 `request_id -> input_addr` 亲和映射 `[A]`。
-- **故障驱逐与优雅缩容**：本地抛出 `EngineDeadError` 触发 `StagePool.evict_replica`；分布式下线由 `MembershipController.handle_unregister` **先使地址失效并断开客户端连接，再触发清理回调**，防止飞行中新请求打到幽灵节点 `[A][B]`。
+**会话历史丢失时的另一种保护。** 在 [Diffusion 会话续传](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1740-L1761)中，若 `session_chunk_base_of(params) > 0`、没有存活的会话持有者且调用方没有请求重置，系统会抛出 `StageUnavailableError`。把这种续传当新请求处理，会让当前帧突然失去前文。这个检查针对有状态的扩散会话。`[A]`
 
-**Worked Trace（3-GPU Qwen3-Omni：GPU 0 跑 Thinker，GPU 1/2 各跑 Talker + Code2Wav）**
-
-1. **正常选路**：多轮会话 `R_chat` 命中第 1 级 **`Session Sticky`** 锁定 GPU 1 副本 0；已预热的 `R_tts` 命中第 2 级 **`Request Binding`**（`_request_bindings["R_tts"] = replica_1`）落入 GPU 2 副本 1；新请求 `R_dup` 走第 4 级负载均衡（本地 `_select_talker_replica` / `select_code2wav_replica`，或分布式 `LeastQueueLengthBalancer`）。
-2. **故障推演（独立权重，假定只有 GPU 2 的 Talker 副本 1 退出）**：抛出 `EngineDeadError` → `Orchestrator._handle_dead_replica` 调用 `StagePool.evict_replica(replica_1)` 摘除故障副本 → 池内仍存健康副本 0，故**仅 `R_tts` 精准失败并清理上游预留资源**，GPU 1 上的 `R_chat` 毫发无损，新到达的 `R_dup` 自动转至副本 0 `[A][B]`。
-
-</details>
-
-### 2.3 两大颠覆直觉的扩容实证：何时该融合？何时触发瓶颈回迁？
+### 2.3 副本越多越好吗？对比两组部署实验
 
 [技术报告表 6](https://arxiv.org/html/2610.09307v1#S5.T6)、[表 7](https://arxiv.org/html/2610.09307v1#S5.T7)和[表 8](https://arxiv.org/html/2610.09307v1#S5.T8)使用的模型与工作负载不同。第一组对比完整部署方案，第二组检查下游复制后的性能走势。`[B]`
 
-#### 实证教训 A：单卡融合完胜双卡解耦（Qwen3-TTS 1-GPU vs 2-GPU，Table 8）
+#### Qwen3-TTS 在什么负载下单卡融合更快？
 
 在 NVIDIA H200、Seed-TTS English 数据集上，2026-10 报告对比了 Qwen3-TTS 的“默认 2-GPU 分离（Talker 与 Code2Wav 分卡）”与“1-GPU 融合优化（PR `#8259`，两者均为 MRv2）”，并同步给出同平台 CosyVoice3 与 Higgs Audio v3 的优化曲线 `[B]`：
 
@@ -130,14 +142,16 @@
 
 | 载荷类别 | 典型边与代表模型 | 载荷张量与必带元数据 | 消费端消费方式 |
 | :--- | :--- | :--- | :--- |
-| **1. Hidden States & Embeddings** | `Thinker → Talker`（Qwen3-Omni） | 选定层 hidden states、prompt embeddings、TTS special embeddings + 用于计算 Talker prompt 长度的 token-id 元数据 | 每解码步融合进 Talker 前向输入 |
-| **2. Codec Codes** | `Talker → Code2Wav`（Qwen3-Omni, TTS） | 离散音频编解码矩阵（RVQ rows），以 `codes.audio` 键发布 + 块边界元数据（`left-context size` 与 `finished` 标志） | 声码器按块解码并裁剪左上下文拼装 PCM |
+| **1. Hidden States & Embeddings** | `Thinker → Talker`（Qwen3-Omni） | 普通单轮分块首包按行合并隐藏状态和词嵌入，另带 ID 与 TTS 特殊嵌入。后续块可传 `embed.decode` | 按位置选择投影，再构造当前步的输入 |
+| **2. Codec Codes** | `Talker → Code2Wav`（Qwen3-Omni, TTS） | 离散音频编解码矩阵（RVQ rows），以 `codes.audio` 键发布 + 块边界元数据（`left-context size` 与 `finished` 标志） | 连续状态槽可只解新增帧，整窗路径需裁剪左上下文 |
 | **3. KV 状态** | Prefill → Decode，HunyuanImage 的 AR → DiT | 依据源端块表提取 KV 或按原生连接器契约传输 | 按配置由载荷接收器注入，或由调度器管理目标页 |
 | **4. Latents & Multimodal Tensors** | `DiT → VAE`、Diffusion / World Model 边 | DiT/VAE 潜变量张量与相关伴随张量（既非 AR 激活也非 KV 块） | VAE 解码或跨步条件化输入 |
 
 在交付节奏上，系统按边支持两种模式 `[A][B]`：
 - **`async_chunk`（增量块流式）**。下游可在完整结果产生前消费分块，边上明确块序号和结束标识。Qwen3-Omni 的[固定帧数斜坡](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L1174-L1193)依次调整窗口。标准 CUDA 覆盖将 [ramp 设为 null](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe.yaml#L117-L124)，恢复 4 帧首块。[H200 专用配置](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe_h200.yaml#L35-L39)可用 `[1,2,4,8,16,25]`。按反馈改变块长的 [AdaptiveChunkController](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_tts.py#L343-L367)属于 Qwen3-TTS 的另一条实现。`[A]`
 - **`full-payload`（整段屏障交接）**：上游累积至 Stage 完成时一次性发布，下游在调度门控后等待载荷就绪。在 `full-payload` 模式下，`OmniRunnerDataPlane` 依据调度器给出的终态信号与 `discarded_req_ids` 精确管理落盘与回收，并在发生抢占续跑时自动执行 **token 边界去重合并**，避免重复拼接中间激活 `[A][B]`。
+
+**下游收到数据时，请求可能已经取消。** [接收轮询](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/model_runner/omni_connector_payload_transport.py#L1452-L1477)用上游编号、外部请求标识和期望块号构造取数参数。连接器返回后，[再次持锁检查接收请求是否还在](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/model_runner/omni_connector_payload_transport.py#L1493-L1526)，仍有效才推进块号。这样就算 `get` 和取消发生交错，迟到的块也不会重新建立已撤销的交付状态。`[A]`
 
 ### 3.2 同一个 OmniConnector 接口会经过哪些内存？
 
@@ -191,18 +205,25 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant A as AR 生产端
     participant S as DiT 调度器
-    participant K as 原生 KV Connector
-    participant D as DiT Worker
-    A-->>S: 经请求路由传递寻址元数据
-    S->>S: 为请求预留目标页
-    S->>K: 注册接收并关联目标页
-    A->>K: 提供源 KV
-    K-->>D: 在注册页完成传输
-    D->>D: 使用已计算长度与页表执行注意力
-    D-->>S: 结束后按传输完成状态回收
+    participant K as KV Connector
+    participant P as 页管理器
+    S->>K: 查询各序列可匹配的长度
+    K-->>S: 全部已知才继续
+    S->>P: reserve_request 预留目标页
+    P-->>S: 页表与分配代次
+    alt 复查时已不能调度
+        S->>P: 页尚未注册，可直接撤回
+    else 条件仍满足
+        S->>K: commit_kv_load 注册目标页
+        K-->>S: 返回传输 ID
+        S->>K: 结束时询问 request_finished
+        K-->>S: 报告能否释放
+        S->>P: 确认可释放后才归还
+    end
 ```
+
+**为何查完一次还要再查？** [匹配长度尚未返回时](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/base_scheduler.py#L237-L252)，调度器延后请求，避免等待期间占住目标页。[完成预留再检查调度条件](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/base_scheduler.py#L253-L294)，若发现条件改变，连接器尚无写入权限，可以安全撤回。`commit_kv_load` 一旦登记，旧传输就可能仍在写这些页。此后遇到无法确认回滚的异常，代码选择保留已分配的页，避免新请求读到迟到的旧数据。`[A]`
 
 [调度器预留页与登记传输](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/base_scheduler.py#L237-L286)时，需区分两个层次的字段。
 
@@ -220,40 +241,24 @@ sequenceDiagram
 
 ## 4. Session-Oriented Control 与 VeRL-Omni RL Rollout 协同
 
-### 4.1 为什么不另起第二套引擎？Session 控制层的四大支柱
+### 4.1 用户打断后，谁拦住上一轮的声音？
 
-当业务从“一问一答（one-shot `generate()`）”升级为：
-- **全双工实时语音（Full-Duplex）**：边听边说、随时打断（barge-in）；
-- **世界模型长时推演（World Models）**：每 100 ms 输入一帧动作、连续滚动生成未来视频帧；
-- **流式视频中途编辑 / OpenPI 机器人闭环控制**：基于连续观测流高频产出动作序列（`obs → actions`）——
-
-很多团队的第一反应是“给全双工或机器人单独重写一套服务框架”。vLLM-Omni 的架构选择恰好相反：**拒绝分叉第二套运行时，而是在既有 `Orchestrator` 之上原生叠加一层 Session-Oriented Control Extension**，全面复用底层的 `StagePool`、亲和路由、`OmniConnector` 与多硬件插件栈 `[B]`（`2610.09307v1` §2.6 Fig. 6）。
+第 2 节的副本绑定能找到请求实际在哪儿执行。进入长连接后，即使副本、会话 ID 都不变，前一轮的声音也可能已经过期。假设模型正在回答时用户插话，服务决定取消旧回复并把当前代次 `epoch` 从 7 推到 8。下图只追踪触发代次切换的这一条路径。
 
 ```mermaid
 flowchart TB
-    subgraph Proto["Realtime / Duplex 协议层 (vllm_omni/protocol/)"]
-        T1["Tier 1: OpenAI Realtime 基线\n(30 服务端事件 / 10 客户端命令)"]
-        T2["Tier 2: 协议扩展子类"]
-        T3["Tier 3: vLLM-Omni 扩展与错误码\n(ENTRY-INV-002 零反向依赖)"]
-        T1 --> T2 --> T3
-    end
-
-    subgraph SessCtrl["Session-Oriented 控制扩展 (Orchestrator 之上)"]
-        LIFE["1. 会话生命周期\nFull-Duplex: open/update/signal/close\nVideo & OpenPI: start/infer/reset"]
-        ADMIT["2. 准入与驱逐治理\nFull-Duplex 硬上限 · World LRU\nVideo / OpenPI 空闲租约超时"]
-        FENCE["3. Epoch & Turn Fences\n单调轮次栅栏 · 丢弃过期迟到块"]
-        IO["4. 并发双向 I/O\n复用 streaming_update\n边听边说 / 边读边去噪"]
-    end
-
-    subgraph StateSplit["显式状态所有权切分"]
-        KV["Engine KV Pool\n注意力 Paged KV\n(AR & AR-Diffusion 块池\n与注意力核紧耦合)"]
-        TS["Typed Session-State Layer\n非 KV 世界模型状态\n(latent rings + 字节统计 + Offload\nallocate/commit/view/reset/evict)"]
-    end
-
-    Proto --> SessCtrl
-    SessCtrl --> KV
-    SessCtrl --> TS
+    A["会话进入第 8 代"] -->|用旧标识找回请求| B["旧轮请求 ID"]
+    B -->|按绑定中止| C["阶段清理"]
+    C -->|成功才释放，失败可重试| D["更新资源记录"]
+    A -->|新代次作为接收条件| F{"输出检查"}
+    E["输出与终止事件"] -->|携带 epoch| F
+    F -->|7 已过期| G["丢弃迟到事件"]
+    F -->|8 且其余检查通过| H["投递当前事件"]
 ```
+
+**一边回收，一边过滤。** [prepare_cancel_fence](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/duplex/session/engine_session.py#L478-L496) 检查会话身份与代次前进，返回被取消请求的 ID。[signal_cancel_fence](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/duplex/session/model_channel.py#L895-L909) 只在中止成功后才释放捕获到的那批记录。等待清理期间，新一轮可能已经注册了新请求，因此不能清掉整个会话的资源表。`[A]`
+
+[事件出口](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/duplex/session/emitter.py#L212-L242)分别检查模型输出和终止事件。在这个例子中，明确带有 `epoch=7` 的旧输出会被拒绝。若仅取消后端计算，网络或队列里还可能有上一轮的音频。若只过滤旧输出，后台又可能继续消耗资源。两条路径各自解决一个问题。已播放的声音无法由服务端撤回，下一轮历史如何校准还需看播放进度。`[A][D]`
 
 [技术报告图 6](https://arxiv.org/html/2610.09307v1#S2.F6)将长期会话中的共同需求和模型专属状态分开。下面按协议、状态、轮次与资源治理四项说明。`[B]`
 
@@ -264,7 +269,7 @@ flowchart TB
    - **注意力 Paged KV**（包括 AR 对话 KV 与 AR–Diffusion 会话级 KV）：全部保留在 **Engine KV Pool** 内，与块表分配及 FlashAttention / PagedAttention 算子紧耦合；
    - **非 KV 连续状态**（例如世界模型的 latent rings、滑窗特征缓冲 feature buffers）：交由 **Typed Session-State Layer** 统一托管，提供精确的**设备驻留字节统计**（byte accounting）、显存吃紧时的**主机内存卸载**（host offload）以及标准五原语 **`allocate` / `commit` / `view` / `reset` / `evict`**。
 3. **Epoch / Turn Fences（代际与轮次栅栏）**：
-   在全双工“边听边说”的并发双向 I/O 中，用户随时可能开启新一轮发言，而旧轮次的音频分片或控制信号可能仍在流水线通道中飞行。Session 层为每个轮次打上单调递增的 **Epoch / Turn Fence** 元数据——任何携带过期栅栏号的迟到分片在进入下游前被无条件丢弃，彻底杜绝跨轮次状态污染 `[B]`。
+   轮次用于区分本次交互，取消时前进的代次用于淘汰过期输出。`turn_id` 和 `epoch` 在 [DuplexFence 校验](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/duplex/session/engine_session.py#L478-L496)中分别参与比较。每次用户说话是否打断旧回复，取决于模型与交互策略。`[A]`
    - [Qwen3-Omni 的播放校准](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/serving/realtime_duplex_api.md?plain=1#L93-L110)可按 token 速率估计或基于 ASR 匹配已播前缀，两种实验选项默认关闭且互斥。[MiniCPM 自动回复](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/serving/realtime_duplex_api.md?plain=1#L708-L734)能结合播放确认处理打断后的保留范围。评测覆盖与具体版本的能力需分别核对。`[B]`
 4. **分场景准入与显存回收治理**：
    - **Full-Duplex**：强制施加**硬并发会话上限（hard session caps）**，防止实时长连接耗尽 GPU 预算；

@@ -49,7 +49,7 @@
     { id: "C5", short: "MixFusion & Step CB", title: "混合分辨率填充/队头阻塞 → MixFusion 1D GCD 切块 + fits_chunk_budget + 3 路 Attention", chapters: ["05_Diffusion_Runtime与Continuous_Batching", "06_MixFusion混合分辨率批处理原理与实测"] },
     { id: "C6", short: "4 种 SP & CUDA/Ascend", title: "高分图/长视频 O(S²) 墙 → 4 维 Sequence Parallel + CUDA Zero-SM CE vs Ascend 侧流 HCCL", chapters: ["07_Diffusion_Sequence_Parallel与异构硬件实现"] },
     { id: "C7", short: "全双工打断与提交", title: "全双工三重时间漂移 → response_id 穿透打断 + 3 级播放感知提交 + drop-oldest 反馈边", chapters: ["11_Full-Duplex全双工交互式运行时"] },
-    { id: "C8", short: "生态广度 vs 单卡密度", title: "广度生态 vs 单卡密度 → OmniPlatform/VeRL/单副本摘除 vs 四层栈/波次级联失败", chapters: ["02_vLLM-Omni演进与Stage_Graph范式", "03_vLLM-Omni副本池_跨Stage传输与Session控制", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"] },
+    { id: "C8", short: "故障与状态归属", title: "副本绑定、权重依赖与故障范围", chapters: ["02_vLLM-Omni演进与Stage_Graph范式", "03_vLLM-Omni副本池_跨Stage传输与Session控制", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"] },
   ];
 
   // Canonical C1-C8 mapping for S1..S14 trace steps (matches build_site.py step semantics)
@@ -851,23 +851,23 @@
     const MODELS = {
       qwen3_omni: {
         name: "Qwen3-Omni 30B-A3B",
-        summary: "音视频理解 + 文本/语音双流输出，三阶段异构流水线（Thinker + Talker/MTP + Code2Wav）。",
-        chapters: ["01_全模态模型解剖与计算特征", "04_Qwen3-Omni多阶段推理六层优化复盘", "08_SPG拓扑理论与部署决策第一性原理"],
+        summary: "此处只画三个计算阶段与协调器。完整的编码分支、预热与收尾请看总览。",
+        chapters: ["00_总览与技术地图", "02_vLLM-Omni演进与Stage_Graph范式", "09_SGLang-Omni源码调用链与Pipeline内部机制"],
         views: {
           sglang: {
-            headline: "SGLang-Omni · 同卡反馈融合与进程分组",
+            headline: "SGLang-Omni · speech-colocated 单卡共置",
             kpi: "14.4 req/s · p95 TTFA 0.41 s",
             metrics: "1×H200，C=16，SeedTTS EN 256 条子集，Thinker 上限 256 tokens，流式 14.4 req/s、p95 TTFA 0.41 s [B]",
             stages: [
               { id: "S0", kind: "b", die: "S0", short: "Thinker", title: "Stage · thinker", sub: "30B-A3B MoE", gpuGroup: "GPU 0", commGroup: "Proc: thinker", proc: "process: thinker (r=1)", gpu: "GPU 0", sched: "OmniScheduler (RadixCache)", sync: "Bufferable Stream", bottle: "Prefill / 长上下文 KV", insight: "单卡示例中，Thinker 在 GPU 0 产出文本和多模态表示。跨进程且满足条件时，直接传递 CUDA 存储句柄。", detail: "<code>ThinkerModelRunner</code> 注入音视频与 deepstack 嵌入；禁用上游 <code>event_loop_overlap</code> 严格对齐 chunk 边界。" },
-              { id: "S1", kind: "t", die: "S1", short: "Talker+MTP", title: "Stage · talker_ar (融合)", sub: "16 组码本 · 5 层预测器", gpuGroup: "GPU 0", commGroup: "同进程 LOCAL_OBJ", proc: "process: talker_group", gpu: "GPU 0", sched: "QwenTalkerModelRunner", sync: "Per-step Feedback 内聚", bottle: "消灭 Talker↔MTP 跨进程税", insight: "SPG 原则将逐拍强反馈的 Talker 与 Code Predictor 融合为 <b class=\"top\">talker_ar</b> 单 Stage，零跨进程往返。", detail: "首组由 Talker 预测，预测器补其余 15 组。此例为 Qwen3-Omni-30B-A3B-Instruct。" },
-              { id: "S2", kind: "k", die: "S2", short: "Code2Wav", title: "Stage · code2wav", sub: "200M · priority stream", gpuGroup: "GPU 0", commGroup: "同进程 LOCAL_OBJ", proc: "同进程共享 Context", gpu: "与 Talker 同卡共享", sched: "Code2WavScheduler (3 消息)", sync: "new_req / chunk / done", bottle: "优先级流防时间片抖动", insight: "与 <b class=\"top\">talker_ar</b> 同进程共享 CUDA Context，经 <b class=\"key\">Tier 0 LOCAL_OBJECT</b> 零序列化直收码本，在 priority stream 合成 24 kHz PCM。", detail: "同进程可传对象引用。大音频回传 Coordinator 的 ZMQ 双帧 copy=False 仅描述发送端。" },
-              { id: "CTRL", kind: "v", die: "IO", short: "Coordinator", title: "Coordinator + Stage IO", sub: "固定 βₐ · 1 GiB 驱逐", gpuGroup: "CPU 控制面", commGroup: "ZMQ 控制面", proc: "Main Coordinator", gpu: "CPU Control Plane", sched: "AggregatedInput + lane_tails", sync: "ZMQ PUSH/PULL + Abort", bottle: "全管线 fail-fast", insight: "准入期固化请求副本绑定 <b class=\"draft\">βₐ</b> 与单调 <b>generation</b>；全局音频积压超 <b>1 GiB</b> 整条驱逐最久空闲流，绝不丢单块。", detail: "流积压超限时按 reader_idle_since_s 优先结束最久未读的整条流。语音 SSE 首包前可返回 HTTP 503，已发音频则在流内报告 partial_audio 和 discard。" },
+              { id: "S1", kind: "t", die: "S1", short: "Talker+MTP", title: "Stage · talker_ar (融合)", sub: "16 组码本 · 5 层预测器", gpuGroup: "GPU 0", commGroup: "同进程 LOCAL_OBJ", proc: "process: talker_ar", gpu: "GPU 0", sched: "QwenTalkerModelRunner", sync: "Per-step Feedback 内聚", bottle: "帧内预测无需进程往返", insight: "SPG 原则将逐拍强反馈的 Talker 与 Code Predictor 融合为 <b class=\"top\">talker_ar</b> 单 Stage，零跨进程往返。", detail: "首组由 Talker 预测，预测器补其余 15 组。此例为 Qwen3-Omni-30B-A3B-Instruct。" },
+              { id: "S2", kind: "k", die: "S2", short: "Code2Wav", title: "Stage · code2wav", sub: "200M · priority stream", gpuGroup: "GPU 0", commGroup: "同进程 LOCAL_OBJ", proc: "process: talker_ar", gpu: "与 Talker 同卡共享", sched: "Code2WavScheduler (3 消息)", sync: "new_req / chunk / done", bottle: "优先级流防时间片抖动", insight: "与 <b class=\"top\">talker_ar</b> 同进程共享 CUDA Context，经 <b class=\"key\">码本帧ECT</b> 零序列化直收码本，在 priority stream 合成 24 kHz PCM。", detail: "同进程可传对象引用。大音频回传 Coordinator 的 ZMQ 双帧 copy=False 仅描述发送端。" },
+              { id: "CTRL", kind: "v", die: "IO", short: "Coordinator", title: "Coordinator + Stage IO", sub: "固定 βₐ · 1 GiB 驱逐", gpuGroup: "CPU 控制面", commGroup: "ZMQ 控制面", proc: "Main Coordinator", gpu: "CPU Control Plane", sched: "AggregatedInput + lane_tails", sync: "ZMQ PUSH/PULL + Abort", bottle: "全管线 fail-fast", insight: "存在复制进程时，准入期固化请求副本绑定 <b class=\"draft\">βₐ</b> 与单调 <b>generation</b>；全局音频积压超 <b>1 GiB</b> 整条驱逐最久空闲流，绝不丢单块。", detail: "流积压超限时按 reader_idle_since_s 优先结束最久未读的整条流。语音 SSE 首包前可返回 HTTP 503，已发音频则在流内报告 partial_audio 和 discard。" },
             ],
             edges: [
-              { from: 0, to: 1, label: "Tier 1 CUDA IPC", color: "t", dashed: false, tier: "Direct / 64 KiB Pooled CudaIpcRelay", sync: "Bufferable Stream", detail: "这里示意同卡直接 IPC。跨卡普通张量经池化 IPC 时有设备侧复制，发送端写池、接收端读出。" },
-              { from: 1, to: 2, label: "Tier 0 LOCAL_OBJ", color: "k", dashed: false, tier: "LocalStageDispatcher (Python Ref)", sync: "零序列化 · 无 ZMQ · 无 ACK", detail: "同进程分组可传对象引用，仍需满足流顺序与生命周期约束。" },
-              { from: 3, to: 0, label: "βₐ 准入路由", color: "b", dashed: true, tier: "ZMQ PUSH/PULL 控制面", sync: "Control-before-wait", detail: "Coordinator 负责准入、副本绑定与 Abort PUB/SUB，数据面大张量旁路直传。" },
+              { from: 0, to: 1, label: "隐藏行 / 词号", color: "t", dashed: false, tier: "Direct / 64 KiB Pooled CudaIpcRelay", sync: "Bufferable Stream", detail: "多模态首块可带隐藏行与位置，之后通常只发词号。首块和后续小张量可能走不同传输分支，满足条件时才走直接 IPC。" },
+              { from: 1, to: 2, label: "码本帧", color: "k", dashed: false, tier: "LocalStageDispatcher (Python Ref)", sync: "零序列化 · 无 ZMQ · 无 ACK", detail: "共置时码本可用本地对象交接。codes_ready_event 标记设备写入进度，Python 对象到达时写入可能还没完成。" },
+              { from: 3, to: 0, label: "准入", color: "b", dashed: true, tier: "ZMQ PUSH/PULL 控制面", sync: "Control-before-wait", detail: "实际入口是 preprocessing。图中虚线概括控制关系。有复制时按进程选定副本，避免后续词号落到没有首块的实例。" },
             ],
           },
           vllm: {
@@ -881,9 +881,9 @@
               { id: "CTRL", kind: "v", die: "ORC", short: "Orchestrator", title: "Orchestrator (PR #8675)", sub: "事件驱动控制面 · 故障摘除", gpuGroup: "CPU 控制面", commGroup: "事件驱动", proc: "AsyncOmniEngine Process", gpu: "CPU Control Plane", sched: "modality-set completion", sync: "_prewarm_async_chunk_stages", bottle: "零大张量数据面接触", insight: "先让下游进入 WAITING_FOR_CHUNK。独立副本故障且有健康副本时可局部摘除，共享权重组有不同的失败边界。", detail: "执行粘性亲和路由、纯文本 Shortcut 与 <code>modality-set completion</code> 全部终态排空屏障。" },
             ],
             edges: [
-              { from: 0, to: 1, label: "D2H2D SHM · O(1)", color: "t", dashed: false, tier: "SharedMemoryConnector (D2H2D)", sync: "per-step embed.decode", detail: "图示的 SharedMemoryConnector 经过主机。Mooncake TE 等后端还需看设备池配置和载荷。" },
-              { from: 1, to: 2, label: "4→25 帧 + 25Ctx", color: "k", dashed: false, tier: "SharedMemoryConnector (D2H2D)", sync: "Async Chunk (chunked)", detail: "标准 CUDA 合并配置关闭 ramp，首块 4 帧。单 H200 等配置可使用预设分块序列。" },
-              { from: 3, to: 0, label: "Prewarm 占位", color: "b", dashed: true, tier: "Event-Driven Control", sync: "PR #8675 事件唤醒", detail: "事件驱动控制面唤醒下游。独立副本与共享权重组的故障处理不同。" },
+              { from: 0, to: 1, label: "语义增量", color: "t", dashed: false, tier: "SharedMemoryConnector (D2H2D)", sync: "per-step embed.decode", detail: "图示的 SharedMemoryConnector 经过主机。Mooncake TE 等后端还需看设备池配置和载荷。" },
+              { from: 1, to: 2, label: "码本与历史", color: "k", dashed: false, tier: "SharedMemoryConnector (D2H2D)", sync: "Async Chunk (chunked)", detail: "标准 CUDA 合并配置关闭 ramp，首窗 4 帧，第二个完整窗含 4 帧历史和 25 帧新增。更换部署文件后应重查窗口。" },
+              { from: 3, to: 0, label: "提交入口", color: "b", dashed: true, tier: "Event-Driven Control", sync: "PR #8675 事件唤醒", detail: "事件驱动控制面唤醒下游。独立副本与共享权重组的故障处理不同。" },
             ],
           },
         },
@@ -1271,49 +1271,59 @@
       return runs;
     }
 
-    function drawPathLens(v, w, h, small) {
-      const stages = v.stages;
-      const n = stages.length;
-      const r = small ? Math.min(44, w * 0.125) : Math.min(h * 0.255, w / (n * 3.15), 70);
-      let cx = [], cy = [];
-      if (small && n >= 3) {
-        const topN = Math.ceil(n / 2);
-        const botN = n - topN;
-        for (let i = 0; i < topN; i++) {
-          cx.push((w * (i + 0.5)) / topN);
-          cy.push(h * 0.26);
+    // Narrow columns cannot fit two rows of chips, crossing routes and their labels.
+    // Keep the endpoints explicit so a fan-out never looks like a chain of replicas.
+    function drawCompactTopology(v, w, h) {
+      let s = "", hits = "";
+      const pitch = h / v.stages.length;
+      v.stages.forEach((st, i) => {
+        const top = pitch * i, cy = top + pitch / 2;
+        const fg = colorMap[st.kind], inset = w < 300 ? 66 : 82;
+        if (i === curIdx) {
+          s += `<rect x="1" y="${top + 2}" width="${w - 2}" height="${pitch - 4}" rx="10" fill="var(--paper)" stroke="${fg}"/>`;
         }
-        for (let i = 0; i < botN; i++) {
-          cx.push((w * (i + 0.5)) / botN);
-          cy.push(h * 0.72);
+        s += solid(st.kind, inset / 2, cy, inset * 0.36, st.die);
+        s += word(inset, cy - 15, st.id + " · " + st.short, fg, 13, 680, "", "start");
+        if (lens === "resource") {
+          s += word(inset, cy + 5, st.gpuGroup, "var(--key)", 12, 600, "", "start");
+          s += word(inset, cy + 24, st.commGroup, "var(--top)", 12, 560, "", "start");
+        } else {
+          const edge = v.edges.find(e => e.to === i);
+          const source = edge ? v.stages[edge.from].id : "";
+          s += word(inset, cy + 5, st.gpu, "var(--muted)", 12, 550, "", "start");
+          const label = edge ? source + " → " + st.id + " · " + edge.label : "起点";
+          s += word(inset, cy + 24, label, edge ? colorMap[edge.color] : fg, 11.5, 600, "", "start");
         }
-      } else {
-        const margin = n === 2 ? w * 0.24 : w * 0.13;
-        const step = n > 1 ? (w - 2 * margin) / (n - 1) : 0;
-        for (let i = 0; i < n; i++) {
-          cx.push(margin + i * step);
-          cy.push(h * 0.45);
-        }
-      }
+        hits += `<button type="button" data-pick="${i}" class="hit" aria-pressed="${i === curIdx}" style="left:0;top:${top + 2}px;width:100%;height:${pitch - 4}px" aria-label="选择 ${esc(st.title)}"></button>`;
+      });
+      return [s, hits];
+    }
+
+    function drawPathLens(v, w, h) {
+      const stages = v.stages, n = stages.length;
+      const r = Math.min(h * 0.23, w / (n * 3.4), 68);
+      const margin = n === 2 ? w * 0.24 : w * 0.13;
+      const step = (w - 2 * margin) / (n - 1);
+      const cx = stages.map((_, i) => margin + i * step);
+      const cy = stages.map(() => h * 0.5);
 
       let s = "";
       let hits = "";
-      const fsLbl = small ? 10.2 : 11.5;
+      const fsLbl = 12;
 
       v.edges.forEach((e) => {
         const ax = cx[e.from], ay = cy[e.from], bx = cx[e.to], by = cy[e.to];
         if (ax == null || bx == null) return;
         const col = colorMap[e.color] || "var(--cobalt)";
-        const sameRow = Math.abs(ay - by) < 12;
-        if (sameRow && Math.abs(e.to - e.from) === 1) {
+        if (Math.abs(e.to - e.from) === 1) {
           const dir = bx > ax ? 1 : -1;
           const x1 = ax + dir * (r + 6);
           const x2 = bx - dir * (r + 8);
           s += route(`M${f(x1)} ${f(ay)}H${f(x2)}`, e.color, e.dashed);
           s += word((x1 + x2) / 2, ay - 12, e.label, col, fsLbl, 640, "var(--mono)");
-        } else if (sameRow) {
-          // Overhead arch route (like DeepSeek Global KV sky arch!)
-          const sky = Math.max(22, ay - r * 0.85 - 24);
+        } else {
+          // Separate the two upper branches of the three-replica selector.
+          const sky = Math.abs(e.to - e.from) > 2 ? 23 : 52;
           const edgeY = ay - r * 0.62 - 6;
           const dir = bx > ax ? 1 : -1;
           s += route(
@@ -1322,13 +1332,6 @@
             e.dashed
           );
           s += word((ax + bx) / 2, sky - 7, e.label, col, fsLbl, 640, "var(--mono)");
-        } else {
-          // Cross-row rounded orthogonal connector (mobile stacked)
-          const midY = (ay + by) / 2;
-          const y1 = ay < by ? ay + r * 0.72 + 26 : ay - r * 0.65;
-          const y2 = ay < by ? by - r * 0.68 - 6 : by + r * 0.72 + 26;
-          s += route(`M${f(ax)} ${f(y1)}V${f(midY)}H${f(bx)}V${f(y2)}`, e.color, e.dashed);
-          s += word((ax + bx) / 2, midY - 6, e.label, col, 10, 640, "var(--mono)");
         }
       });
 
@@ -1344,25 +1347,25 @@
           );
         }
         s += solid(st.kind, x, dy, r, st.die);
-        const lo = Math.min(h - 24, dy + r * 0.72 + (small ? 18 : 22));
-        s += word(x, lo, `${st.id} · ${st.short}`, fg, small ? 11.8 : 13.8, 700, "var(--mono)");
-        s += word(x, lo + (small ? 14 : 17), st.gpu, "var(--muted)", small ? 10 : 11.4, 540);
+        const lo = Math.min(h - 24, dy + r * 0.88 + 22);
+        s += word(x, lo, `${st.id} · ${st.short}`, fg, 13.8, 700, "var(--mono)");
+        s += word(x, lo + 17, st.gpu, "var(--muted)", 12, 540);
         const hw = Math.min(w / n - 8, 170);
         hits += `<button type="button" data-pick="${i}" class="hit" style="left:${f(x - hw / 2)}px;top:${f(Math.max(0, dy - r * 0.75))}px;width:${f(hw)}px;height:${f(Math.min(h, lo + 24 - Math.max(0, dy - r * 0.75)))}px" aria-label="选择 ${esc(st.title)}"></button>`;
       });
       return [s, hits];
     }
 
-    function drawResourceLens(v, w, h, small) {
+    function drawResourceLens(v, w, h) {
       const stages = v.stages;
       const n = stages.length;
-      const margin = small ? 28 : w * 0.1;
+      const margin = w * 0.07;
       const pitch = (w - 2 * margin) / Math.max(1, n);
       const X = (i) => margin + pitch * (i + 0.5);
       const Y = h * 0.5;
       const rw = Math.min(34, pitch * 0.24);
       const dep = rw * 0.55;
-      const bh = small ? 56 : 74;
+      const bh = 66;
 
       let s = "";
       let hits = "";
@@ -1381,7 +1384,7 @@
           s += svgLine(`M${f(X(i))} ${f(yTopSpan)}V${f(Y - bh / 2 - 8)}`, "var(--key)", i === curIdx ? 2 : 1, i === curIdx ? "" : 'opacity=".45"');
           s += dot(X(i), yTopSpan, i === curIdx ? 3.6 : 2, "var(--key)");
         }
-        s += word((x1 + x2) / 2, yTopSpan - 10, run.val, "var(--key)", small ? 10.5 : 12, 650, "var(--mono)");
+        s += word((x1 + x2) / 2, yTopSpan - 10, run.val, "var(--key)", 12, 650, "var(--mono)");
       });
 
       const yBotSpan = Y + bh / 2 + 34;
@@ -1394,7 +1397,7 @@
           s += svgLine(`M${f(X(i))} ${f(Y + bh / 2 + 8)}V${f(yBotSpan)}`, "var(--top)", i === curIdx ? 2 : 1, i === curIdx ? "" : 'opacity=".45"');
           s += dot(X(i), yBotSpan, i === curIdx ? 3.6 : 2, "var(--top)");
         }
-        s += word((x1 + x2) / 2, yBotSpan + 17, run.val, "var(--top)", small ? 10.2 : 11.6, 650, "var(--mono)");
+        s += word((x1 + x2) / 2, yBotSpan + 17, run.val, "var(--top)", 12, 650, "var(--mono)");
       });
 
       // Isometric extruded vertical prisms (exact DeepSeek rangeView style!)
@@ -1403,21 +1406,28 @@
         const sel = i === curIdx;
         const sameGpu = st.gpuGroup === stages[curIdx].gpuGroup;
         const fill = sel ? "b" : sameGpu ? st.kind : "grey";
-        const fade = sel || sameGpu ? 1 : 0.48;
+        const fade = sel || sameGpu ? 1 : 0.82;
         s += `<g opacity="${fade}">`;
         s += poly([[x - rw, y + 4], [x - rw + dep, y - 4], [x + rw + dep, y - 4], [x + rw, y + 4]], grad(fill === "grey" ? "grey" : fill + "t"));
         s += poly([[x + rw, y + 4], [x + rw + dep, y - 4], [x + rw + dep, y + bh - 4], [x + rw, y + bh + 2]], grad(fill === "grey" ? "grey" : fill + "r"));
         s += poly([[x - rw, y + 4], [x + rw, y + 4], [x + rw, y + bh + 2], [x - rw, y + bh + 2]], grad(fill === "grey" ? "grey" : fill + "l"));
-        s += word(x, y + bh * 0.48, st.id, "#ffffff", small ? 11.5 : 13.5, 700, "var(--mono)");
-        s += word(x, y + bh * 0.78, st.short, "#eef7ff", small ? 9.2 : 10.2, 560);
+        s += word(x, y + bh / 2 + 6, st.id, fill === "grey" ? "#112e52" : "#fff", 14, 700, "var(--mono)");
         s += "</g>";
+        s += word(x, yTopSpan - 34, st.short, "var(--ink)", 13, 640);
         hits += `<button type="button" data-pick="${i}" class="hit" style="left:${f(x - pitch * 0.44)}px;top:${f(y - 8)}px;width:${f(pitch * 0.88)}px;height:${f(bh + 20)}px" aria-label="选择 ${esc(st.title)}"></button>`;
       });
 
       return [s, hits];
     }
 
-    function renderRail(v) {
+    function renderRail(v, small) {
+      if (small) {
+        app.querySelector(".rail").innerHTML = `<div class="compact-rail">
+          <div><span>逻辑阶段</span><span>GPU 归属</span><span>进程/通信</span></div>
+          ${v.stages.map((st, i) => `<button type="button" data-pick="${i}" aria-pressed="${i === curIdx}"><span>${esc(st.id)} · ${esc(st.short)}</span><span>${esc(st.gpuGroup)}</span><span>${esc(st.commGroup)}</span></button>`).join("")}
+        </div>`;
+        return;
+      }
       const stages = v.stages;
       const n = stages.length;
       const gpuRuns = mergeRuns(stages.map((st) => st.gpuGroup));
@@ -1488,7 +1498,7 @@
         `;
       }
       const evidence = {
-        qwen3_omni: curFw === "sglang" ? ["spg", "qconfig", "ipc", "speechError"] : ["sweep", "projection", "profile", "pool"],
+        qwen3_omni: curFw === "sglang" ? ["sPlan", "sStream", "sChoose", "sLocal", "spg"] : ["vStart", "vPrefill", "vCodes", "profile", "sweep"],
         fish_s2: curFw === "sglang" ? ["fish", "dualBench", "spg"] : ["report"],
         qwen3_tts: curFw === "sglang" ? ["weights", "mps", "spg"] : ["report"],
         hunyuan_img: curFw === "sglang" ? ["cycle"] : ["native", "kvMode", "kvRunner", "prior"],
@@ -1522,13 +1532,15 @@
       app.querySelector(".detail-mini").textContent = `${st.proc}`;
       app.querySelector(".budget-mini").textContent = `${v.edges.length} 条数据边`;
 
-      const w = Math.max(320, Math.round(art.clientWidth || 920));
-      const h = Math.max(230, Math.round(art.clientHeight || 290));
-      const small = w < 520;
-      const [svgBody, hits] = lens === "path" ? drawPathLens(v, w, h, small) : drawResourceLens(v, w, h, small);
+      const w = Math.round(art.clientWidth || 920);
+      const small = w < 720;
+      art.style.height = small ? (v.stages.length * 82) + "px" : "";
+      const h = Math.round(art.clientHeight || 290);
+      const [svgBody, hits] = small ? drawCompactTopology(v, w, h)
+        : lens === "path" ? drawPathLens(v, w, h) : drawResourceLens(v, w, h);
       art.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(v.headline)}">${defs}${svgBody}</svg>${hits}`;
 
-      renderRail(v);
+      renderRail(v, small);
       renderDrawer(m, v);
 
       container.querySelector("[data-note-left]").textContent = v.headline;
@@ -2423,9 +2435,9 @@
   // Fixes audit-facts P0-2 (AuT 16 kHz / 1280:1) & P1-1 (-96.5%)
   // =========================================================================
   const TRACE_REFS = {
-    S1: ["report", "spg"], S2: ["orch", "pool", "spg"], S3: ["model", "qconfig"],
-    S4: ["projection", "mtp"], S5: ["gpuPool", "ipc", "ipcRead"], S6: ["mtp", "qconfig"],
-    S7: ["profile", "sweep"], S8: ["backlog", "speechError"], S9: ["step", "perf"],
+    S1: ["vInit", "sPlan"], S2: ["vStart", "vWait", "sRoute", "sReplicas"], S3: ["sJoin", "sProject", "model"],
+    S4: ["vPrefill", "vDecode", "sStream"], S5: ["gpuPool", "ipc", "ipcRead"], S6: ["mtp", "sFeedback", "sReady"],
+    S7: ["profile", "vCodes", "sRows", "sWindow"], S8: ["vEnd", "sDone", "backlog", "speechError"], S9: ["step", "perf"],
     S10: ["mixGate", "mixSetup", "mixBlog"], S10K: ["native", "kvMode", "kvRunner", "kvSend"],
     S11: ["overlap", "hccl", "perf"], S12: ["duplex", "report"], S13: ["truncate", "pacer"],
     S14: ["vAck", "vDuplex", "duplex"],

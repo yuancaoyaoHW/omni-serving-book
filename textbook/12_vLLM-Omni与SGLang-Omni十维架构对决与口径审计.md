@@ -1,6 +1,42 @@
-# 第 12 章：vLLM-Omni 与 SGLang-Omni 十维架构对决与口径审计
+# 第 12 章：vLLM-Omni 与 SGLang-Omni 如何分工、等待和收尾
 
-## 1. 为什么同一模型的两张成绩单不能直接排快慢？
+## 1. 一条语音请求，两个容易判断错的时刻
+
+沿用 [第 00B 章的语音请求](./00B_全栈因果地图与单请求解剖标本.md)。用户一次说完问题，要求服务端边返回文字边发出声音。为了单独观察框架差异，固定 Qwen3-Omni-30B-A3B-Instruct、单轮、无工具调用，分别采用 vLLM-Omni 标准 CUDA 异步分块和 SGLang-Omni 双卡 `speech`。以下是固定版本的代码推演，事件顺序用来展示可能发生的情况。`[A][D]`
+
+### 1.1 文本已经到达，Talker 可以开始了吗？
+
+**vLLM-Omni 先登记接收者，再判断输入是否可用。** Thinker 的请求提交后，Orchestrator 预先提交下游占位请求。普通首块若只有提示行，生产端会尝试追加首个采样词的表示。输入仍不足时先缓存，等到具备可说的内容再交付。这样可以让下游登记与上游计算重叠，但要额外分辨“下游尚未提交”和“已登记、尚未等到块”。[提交顺序](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L4750-L4771) · [缓存分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L820-L858) · [调度条件](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/core/sched/omni_scheduling_coordinator.py#L533-L548) `[A][D]`
+
+**SGLang-Omni 要在 Talker 侧合并两路输入。** 预处理与本次活跃的编码器提供提示信息和位置条件。Thinker 另发回答流，首块附带语音对应的隐藏行。这两路可以先后到达，`can_accept_stream_before_payload` 允许先接流块，`is_request_build_ready` 再决定何时构建请求。若双卡配置只收到 4 个有效文本块且上游未结束，即使已显示 4 个 token，也还没达到 5 块的启动门槛。若第 4 个词就是结尾，收到结束信号后可以继续检查短回复。共置配置的门槛为 1。[两路输入](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/config.py#L214-L244) · [首块内容](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/request_builders.py#L1196-L1235) · [双卡](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/config.py#L468-L475) · [共置](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/config.py#L317-L330) · [调度器判断](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/talker_scheduler.py#L83-L128) `[A][D]`
+
+> **为什么要等？** 早开口能缩短启动前的等待，也更容易在下一步缺词。把输入等齐以后再启动，会缩短后续的缺词等待，却推迟首包。比较方案时，应同时记录 Talker 首次被调度的时间、等待输入的次数和持有 KV 的时长。不要拿这里的 5 个文本块去和 Code2Wav 的 4 帧声学码比较。`[D]`
+
+### 1.2 文本和音频都已结束，请求可以立刻删除吗？
+
+先看下图的 **vLLM-Omni 特例**。本例是一次性输入、流式输出，启用了 `async_chunk`。假设上游把最后一批码直接交给声码器，后者已经完成，但 Talker 的统计消息还在路上。
+
+```mermaid
+flowchart TB
+    T["0 · 文本完成"] -->|先到| C["目标输出已齐"]
+    W["2 · 音频完成"] -->|后到| C
+    C -->|缺阶段 1 的终态| P["暂存末条消息"]
+    P -->|收到 Talker 终态| E["发出末条并清理"]
+```
+
+| 依次收到的完成事件 | 已完成的输出阶段 | 已结束的所有阶段 | Orchestrator 的动作 |
+| :--- | :--- | :--- | :--- |
+| Thinker | `{0}` | `{0}` | 先交付文本，音频继续 |
+| Code2Wav | `{0, 2}` | `{0, 2}` | 目标已齐，暂存 `pending_final_output` |
+| Talker | `{0, 2}` | `{0, 1, 2}` | 保留上游停止原因与用量，交付末条并释放状态 |
+
+这张表只跟踪结束标记。前面的文本和音频增量仍可持续交付。入口根据请求模态算出 `final_output_stage_ids`。Orchestrator 用它判断用户要求的结果是否齐全，之后再用 `stage_submit_ts` 的键与 `finished_stage_ids` 判断是否还缺已提交阶段的终态。如果 Talker 先结束，末条无需经过暂存分支。[输出集合](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/omni_base.py#L491-L507) · [暂存时机](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2744-L2785) · [补发与清理](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2859-L2866) · [原始终态分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2622-L2640) `[A]`
+
+**SGLang-Omni 以逻辑终端为单位收齐结果。** 本例的目标是 `decode` 和 `code2wav`。Coordinator 把各自的结果写入 `partial_results[request_id]`，全部到齐才合并。流读取者在每次出队时扣减积压字节，看到覆盖目标集合的 `CompleteMessage` 后才返回。中间阶段 `talker_ar` 不在终端集合里。因而，若前端迟迟不结束，要分别检查是否缺终端消息、是否仍在排队，以及读端有没有持续消费。[解析终端](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/request_builders.py#L233-L238) · [合并结果](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1531-L1556) · [逐条交付](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L998-L1032) `[A][D]`
+
+**换一个请求验证理解。** 同样输入语音，仅要求输出文字。vLLM-Omni 的目标集合变成 `{0}`，入口和最终阶段相同，无需预热下面两个阶段。SGLang-Omni 的活跃终端只剩 `decode`，仍然需要音频编码器帮 Thinker 理解问题。若仍在等待音频终端，应先查输出模态解析和路由。[预热判断](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L3978-L4000) · [编码器与终端路由](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/request_builders.py#L211-L265) `[A][D]`
+
+### 1.3 为什么同一模型的两张成绩单不能直接排快慢？
 
 **比较框架前，先把模型、部署和测量单位分开。** [vLLM-Omni 技术报告表 2](https://arxiv.org/html/2610.09307v1#S4.T2)列出 79 条模型线，表示支持清单。[SGLang-Omni 的 SPG 评测](https://www.sglang.io/blog/spg-topology)对 18 个模型做了 H200 单卡吞吐比较，对手名称匿名且逐模型重排。两组资料分别回答“覆盖哪些模型”和“给定测试中吞吐怎样”，都不能推出跨框架总排名。`[B][C]`
 
@@ -11,32 +47,13 @@
 - **时间与版本**。论文和博客结果保留其历史版本。本章代码对照锁定在 vLLM-Omni `cf03eb5b9` 和 SGLang-Omni `a75eaf948`。后续主干可能改变默认值。
 - **模型配置**。[Qwen3-Omni-30B-A3B-Instruct 官方配置](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/12a3ac6661e685620bbc6616b7217b26469a81dd/config.json)对应 48 层 Thinker 文本主干、20 层 Talker、5 层 Code Predictor 和 16 组码本。网络深度与每帧的离散码本数要分开。`[A]`
 
-### 60 秒选型速查卡
-
-| 决策维度 | vLLM-Omni | SGLang-Omni | 需要在本地验证什么 |
-| :--- | :--- | :--- | :--- |
-| 模型与硬件 | 先查目标模型的部署配方和平台增量 | 先查模型工厂、设备与可用后端 | 固定检查点、精度、驱动和版本，先验证正确性 |
-| 进程与设备 | 阶段内副本池、按模型提供融合配方 | SPG 分组、放置及复制，MPS 与 IPC 共享独立 | 共享是否通过白名单，峰值显存与尾延迟是否达标 |
-| 传输 | 区分主机池与设备池、旧版和原生 KV 导入 | 普通张量分情况选路，分页 KV 只走兼容的 CUDA IPC | 测实际线速、主机中转、设备复制和失败清理 |
-| 语音生成 | 按阶段捕图、分块与异步输出 | Talker 帧内反馈、Fish 单图配合编译 | 正确停止、音质、首包、包间抖动、稳态吞吐 |
-| 图像生成 | 比较普通批、MixFusion 和独立 SP 配方 | 检查目标模型的阶段及交替生成支持 | 不同分辨率分开统计，检查实际启用路径 |
-| 全双工 | 按具体模型核对取消、播放确认与回滚 | 按会话能力核对取消、截断及历史对齐 | 用同一组录音和判据复测接话、误中断和会话容量 |
-
-<details class="ch02-note">
-<summary>本章导读坐标、全书八大因果主链（C1–C8）锚定与证据分级图例</summary>
-
-- **全栈坐标与上下游**：`L0 · 全局对比与口径审计` · 上游 [第 00 章](./00_总览与技术地图.md)–[第 11 章](./11_Full-Duplex全双工交互式运行时.md) 全栈拆解 → **本章（双框架横向比较与方法审计）** → 下游 [附录 · 工程实战与推演手册](./附录_全模态推理系统工程实战与推演手册.md)。
-- **服务的因果主链**：横向贯通全书八大因果链（[第 00B 章](./00B_全栈因果地图与单请求解剖标本.md) `C1–C8`），解释同一批全模态模型（Qwen3-Omni、Qwen3-TTS、Fish Audio S2 Pro、MiniCPM-o 4.5、HunyuanImage-3.0 等）为何在两大引擎中演化出截然不同的拓扑、数据面、图捕获与全双工解法 `[A][B][D]`。
-- **反事实雪崩（口径失真后果）**：若把 SGLang-Omni 的单卡 H200 默认单实例数字直接除以 vLLM-Omni 的 2×/3×H100/H200 递进栈数字，或将 2026-10 报告（`ee8fdab1d`）中的 opt-in MRv2 缺陷直接套用到 2026-12 已移除 V1 的主干代码，架构评审与容量预算将出现系统性误判 `[B][D]`。
-- **证据分级图例**：`[A]` 上游源码仓库与配置核验 · `[B]` 论文、技术报告、博客与设计文档 · `[C]` 公开评测基线或外部竞品对比（匿名 `OSS 1/2/3`、Full-Duplex-Bench、Seed-TTS） · `[D]` 解析推导、归因与演进研判 · `[U]` 未公开、路线图特性或次级引用 `HTTP 404`。
-
-</details>
+选型时，先确认模型输入与输出要求，再按下表中影响目标的维度核对代码。举例来说，首包达标但经常断音，应查第 3、4、5 项的队列、交接和帧内反馈。只在高并发下失败，则先查第 2、3、10 项的副本、准入和故障范围。`[D]`
 
 ---
 
 ## 2. 十个维度的比较与适用条件
 
-### 2.1 十维全景横向对照总表
+### 2.1 从需求选择检查项
 
 | 维度 | vLLM-Omni | SGLang-Omni | 适用条件 | 证据 |
 | :--- | :--- | :--- | :--- | :---: |
@@ -53,33 +70,43 @@
 
 ---
 
-### 2.2 逐维深度技术剖析（维度 1 至维度 10）
+### 2.2 设计取舍与对应源码
 
-#### 维度 1 · 抽象层与配置体系：五层强类型解析 vs. SPG 形式化五元组
+#### 维度 1 · 扩到两张卡，哪些配置必须跟着变？
 
-**核心工程张力**：全模态模型一旦打破“单模型 = 单前向”的纯文本假设，最大的代码腐化来源就是“**模型拓扑、部署放置与引擎参数三者缠绕**”——改一次卡数就得改模型代码，或者增加一个副本就得重写路由逻辑。
+改变设备放置时，Thinker 仍需给 Talker 提供语义条件，Talker 仍需向 Code2Wav 交付离散码。变化的是接收进程、设备、传输方法和资源预算。如果直接把 GPU 编号写进模型的前向函数，换一种放置就要改模型。两套设计都将这部分选择交给部署和启动代码。`[D]`
 
-- **vLLM-Omni**。[架构文档的五层解析](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/architecture_overview.md?plain=1#L319-L366)与[解析函数](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/resolver.py#L216-L247)展示了配置如何进入物理执行环境。`[A][B]`
-  - Layer 1 将唯一逻辑拓扑真相源 `PipelineConfig` 与部署期覆盖 `DeployConfig` 严格分离（后者严禁篡改模型图）；
-  - Layer 2 的 `resolve_omni_config()` 调用 `StageConfigFactory.create_from_model()` 与 `VllmOmniConfig.from_pipeline_config()` 合并 CLI/Python 覆写，产出三类强类型配置（`VllmOmniARStageConfig` / `VllmOmniGenerationStageConfig` / `VllmOmniDiffusionStageConfig`）；
-  - Layer 3 经不可变交接信封 `OmniConfigResolution` 交付启动根；
-  - Layer 4 由 `StageRuntime` 展开运行时私有 `ReplicaInitPlan`；
-  - Layer 5 才在物理引擎进程内本地物化 `VllmConfig` 与 `OmniDiffusionConfig`，确保控制面全程 transport-safe。
-  - 同时，vLLM-Omni 为 Entrypoints、Orchestrator、StageRuntime、AR Runtime、Diffusion Runtime 与 OmniConnector 分别定义了正式的**模块不变量编号**（`ENTRY-INV-*`、`ORCH-INV-*`、`STAGE-INV-*`、`DIFF-RUNTIME-INV-*`、`BATCH-INV-*`、`CONNECTOR-INV-*`），用契约守住大型社区代码库的演进边界 `[A][B]`。
+**vLLM-Omni。** [架构文档的五层](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/architecture_overview.md?plain=1#L319-L366) 描述职责边界。跟踪对象的实际创建时机，要按函数调用顺序读。
 
-- **SGLang-Omni**。执行链可沿 Coordinator、Stage、Scheduler、ModelRunner 跟踪。物理部署则用[SPG 五元组](https://www.sglang.io/blog/spg-topology)描述。`[B]`
+1. **先确定阶段和覆盖值。** `PipelineConfig` 表达模型关系，部署文件提供 `stages` 等参数。`resolve_omni_config()` 合并模型、策略与覆盖，返回冻结的外层 `OmniConfigResolution`。它保留阶段配置、路由策略等字段，冻结外层不意味着所有嵌套对象都不可变。[解析入口](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/resolver.py#L216-L251) · [返回对象](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/resolver.py#L26-L47) `[A]`
+2. **再为副本建立计划。** `StageRuntime._prepare_stage_plans()` 计算副本数和设备映射。对非扩散阶段，`_build_logical_stage_init_plans()` 在进入副本循环前已调用 `build_vllm_config()`。它随后逐副本处理覆盖，把 `stage_vllm_config` 与执行器类写入 `ReplicaInitPlan`。因此，若 LLM 配置值错误，应从计划阶段开始核对。[阶段布局](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L750-L772) · [引擎参数](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L981-L1024) · [副本计划](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L1026-L1068) `[A]`
+3. **分别看不同引擎的启动路径。** LLM 引擎仍需启动进程、建立客户端连接并完成就绪检查。扩散阶段另有 `build_diffusion_config()`，从阶段参数构造 `OmniDiffusionConfig`。不要用一次 LLM 启动的调用顺序推断所有引擎。[EngineCore 启动](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L367-L405) · [扩散配置](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_init_utils.py#L2169-L2193) `[A]`
+
+**SGLang-Omni。** 执行链可沿 Coordinator、Stage、Scheduler、ModelRunner 跟踪。物理部署则用[SPG 五元组](https://www.sglang.io/blog/spg-topology)描述。`[B]`
   $$\mathcal{T} = (\mathcal{G}, \pi, r, q, \mu)$$
   其中 $\pi$ 划分进程组，$r_\ell$ 给出副本数，$q_\ell$ 指定 TP 度，$\mu$ 决定宿主机和设备。[父进程配置解析](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/runtime_config.py#L123-L169)准备运行时参数，再展开实际进程。`[A]`
 
-  原文的 $\mathcal{G}$ 是前馈阶段图，逐拍反馈封在阶段内。[Cosmos3 UMM](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/cosmos3/umm_config.py#L40-L98) 则有返回编排器的跨进程边。按轮次展开已执行事件可讨论因果顺序。只有固定采样选择、局部转移和交付契约时才能论证语义保持。任意部署下的位级一致性还需验证。`[A][D]`
+  原文的 $\mathcal{G}$ 是前馈阶段图，逐拍反馈封在阶段内。[Cosmos3 UMM](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/cosmos3/umm_config.py#L40-L98) 则有返回编排器的跨进程边。按轮次展开已执行事件可讨论因果顺序。要验证换一种部署后是否仍输出相同结果，需要对齐采样选择、每一步的输入和实际交付的消息。`[A][D]`
 
 > **工程建议**。改变设备布局时，同时记录解析后的配置、物理进程图和真实分配。这样可以定位差异发生在配置覆盖、进程分组还是模型执行。`[D]`
 
 ---
 
-#### 维度 2 · 部署拓扑哲学：独立副本池解耦 vs. 三特征驱动的融合与同卡 MPS
+#### 维度 2 · 复制一个阶段，哪些模块也要跟着复制？
 
-把每个模块拆成独立进程，会改变批次形成、排队与数据交接。融合和复制的适用场景可以从下列实验理解。
+**vLLM-Omni 按阶段选副本。** 例如请求甲在 Talker 池命中副本 1，只表示这个池内存在该绑定。不能直接推断 Code2Wav 池也选 1。每个池先查可用的绑定，再为新请求选择副本。好处是可以单独增减某一阶段的处理能力，代价是需要协调各阶段的接收地址、缓存归属和失败清理。[本地选择](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1230-L1274) · [分布式选择](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L589-L642) `[A][D]`
+
+**SGLang-Omni 按逻辑进程选副本。** Coordinator 在准入时沿用请求提供的绑定，或调用 `assign_replica_bindings`。每个有多个副本的逻辑进程只选一次，再把相同编号写给所有成员阶段。若 Talker 和 Code2Wav 在同一逻辑进程组内，复制该组就会同时复制二者。若只想给较慢的阶段加副本，则需要先评估拆分进程后新增的交接成本。[准入与绑定](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1089-L1138) · [成员映射](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/replicas.py#L310-L356) · [共置分组](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/config.py#L307-L330) `[A][D]`
+
+下面是 **假设共置进程组有两个副本** 时的绑定示意。甲、乙先后进入同一轮询策略，假设计数器从 0 开始。同一列的两个阶段共用一个副本编号，仍可拥有不同的调度器。`[D]`
+
+```mermaid
+flowchart TB
+    P["按进程组轮询"] -->|甲选 0| A["Talker ₀"]
+    P -->|乙选 1| B["Talker ₁"]
+    A -->|甲的码本帧| C["Code2Wav ₀"]
+    B -->|乙的码本帧| D["Code2Wav ₁"]
+```
 
 - **阶段边界与吞吐**
   - [技术报告表 8](https://arxiv.org/html/2610.09307v1#S5.T8)的 Qwen3-TTS Custom 默认音色，H200、Seed-TTS EN、`C=64`。两卡分离配方换成单卡融合配方后，吞吐由 234.6 增至 612.1 audio s/s，约 2.61×。TTFP 中位数 121.3 → 29.1 ms，RTF 中位数 0.247 → 0.100。这是整套配方比较。`[B]`
@@ -91,23 +118,23 @@
 
 ---
 
-#### 维度 3 · 控制面、编排与异构调度：事件驱动副本池 vs. 纯 IO 壳与五类调度器
+#### 维度 3 · 请求断了、阶段报错和进程退出，各由谁处理？
 
-**核心工程张力**：在多阶段、多分支、流式并发输出的请求图里，控制面既要保证绝对的状态机一致性（不泄漏、不串话、不死锁），又不能成为串行吞吐瓶颈。
+**先辨别什么属于同一条请求。** 多次请求可以使用相同音频，但复用预处理结果不代表某个副本已经收过这段音频。vLLM-Omni 的复制前端对两种发送缓存改用 `processor-only`，保留预处理收益并重新发送张量。另一处阶段内保护针对携带媒体、启用发送缓存且有多个活副本的情况。Orchestrator 预选副本并把编号计入缓存键。实际提交若改选其他副本，StagePool 拒绝这次提交，防止新副本拿到缺了媒体的请求。[前端缓存分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_init_utils.py#L1760-L1775) · [阶段内预选](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L3085-L3118) · [提交校验](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1795-L1804) `[A]`
 
-- **vLLM-Omni 控制面（详见[第 02 章](./02_vLLM-Omni演进与Stage_Graph范式.md)、[第 03 章](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)）**：
-  - [Orchestrator 的默认配置](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L123-L143)启用事件驱动，`VLLM_OMNI_EVENT_DRIVEN_ORCH=0` 可关闭。`[A]`
-  - 针对全模态并发输出（如 Thinker 吐文本、Code2Wav 吐音频）引入 **`final-output stage set`（Modality-Set Completion）** 语义，并支持纯文本 **Shortcut 跳阶段**（Table 4 实测纯文本 E2EL 全程 `< 1 s`，零语音槽位开销）`[B]`。
-  - 路由遵循严密 4 级亲和优先：`Session Sticky → Request Binding (_affinity) → Inherited Affinity (CFG) → LoadBalancer`（本地模式内置双 Talker 交替与共置 Code2Wav 动态分流启发式，参考音频用 `blake2b` 摘要引导缓存亲和；分布式模式经 `OmniCoordClientForHub` 支持 `Random`/`RoundRobin`/`LeastQueueLength`）`[A]`。
-  - 前端 CPU 瓶颈可通过 `--api-server-count > 1` 水平扩展多 API 进程（当前拒绝含 Diffusion 的流水线），并在多 Stage-0 副本部署时自动切换上游 **`processor-only cache`** 杜绝跨副本多模态预处理缓存失配 `[A][B]`。
-  - [副本退出分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2136-L2175)中，无共享权重且该阶段还有健康副本时，可摘除故障副本，使绑定它的请求失败。阶段失去全部副本会扩大影响。共享权重场景则终止共享组。`[A]`
+SGLang-Omni 则要区分复用同一请求 ID 的先后两次执行。Coordinator 在提交时递增 `generation`，Stage 可据此拒绝迟到的旧流块。对当前执行，Stage 用 `(request_id, from_stage)` 串起同一来源的接收任务。这样甲请求的某个大块尚在传输时，乙请求无需与它共用一条全局 FIFO。不同来源间需要等齐的输入另由合并规则约束。[提交消息](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1174-L1186) · [旧流判断](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/stage/runtime.py#L3598-L3613) · [交付顺序](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/stage/runtime.py#L696-L720) `[A][D]`
 
-- **SGLang-Omni 控制面（详见[第 09 章](./09_SGLang-Omni源码调用链与Pipeline内部机制.md)）**：
-  - **`Coordinator`**（继承 `SessionGraphRunner`）负责 `max_in_flight` 准入、粘性 `replica_bindings`、全局单调 **`generation` 代数防串扰**（丢弃复用 `request_id` 的过期迟到包）、多终止 Stage 合并、Fail-fast 错误传播与 ZMQ `PUB/SUB` 全局 `AbortMessage` 广播 `[A][B]`。
-  - [Coordinator](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1608-L1668) 的全局流积压默认上限为 1 GiB。超限时先清空读端空闲最久的整条流。响应头发出前过载可返回 HTTP 503。[已建立的语音 SSE](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/serve/speech_streaming.py#L223-L253)通过流内事件报告错误，已发音频时会携带 `partial_audio=true` 与 `action="discard"`，不能直接从头重播。`[A]`
-  - **`Stage`** 被刻意设计为**纯粹的 asyncio IO 壳**，对下仅通过 `IncomingMessage` / `OutgoingMessage` 队列对接专属后台线程 `scheduler-<stage>`，**不对 5 类 Scheduler 做任何分支判断**：`OmniScheduler`（复用 SGLang 调度/KV/Radix，禁上游 overlap，支持同步 DFlash/EAGLE3 4 项硬校验）、`SimpleScheduler`（无 KV 非 AR 阶段）、`SessionScheduler`（`SessionHooks` / `BatchedSessionHooks` + `gather_window_ms`）、`UMMController`（交替多阶段理解-生成-检视，支持 `UMMContext.shed()` 主动卸荷）与 `Code2WavScheduler`（三消息流式声码器）`[A][B]`。
-  - 在异步并发 IO 保序上，接收端以 `(request_id, from_stage)` 为 lane key 维护 `receive_lane_tails` Future 链实现高并发拉取与严格 FIFO 交付；生产端 `drain_outbox_external()` 按 `_OUTBOX_DRAIN_BATCH_SIZE=64` 批量抽取并在 `await` 发送前强制冲刷挂起批包 `[A]`。
-  - [进程巡检](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/mp_runner.py#L1081-L1121)检测到子进程或 MPS 服务失败后会终止管线。需要独立实例与故障切换时，另行验证外层恢复机制。`[A]`
+**再判断失败影响谁。** 下表中的每一行都是独立情形。前两种只涉及一条请求，第三种要检查还有哪些请求依赖故障进程。
+
+| 发生了什么 | vLLM-Omni | SGLang-Omni |
+| :--- | :--- | :--- |
+| 消费者在首段语音后断开 | 异步生成器捕获取消，在保护区内尝试有时限的中止。Orchestrator 向各阶段清理请求，带 `rpc_id` 时返回成功或失败。[生成器](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/async_omni.py#L588-L606) · [中止处理](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L935-L969) | 流读取器在 `finally` 中检查请求是否还在，若仍活跃则尝试中止。并发中止可共用受保护的任务，先广播再清理请求及部分结果。[流退出](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1033-L1050) · [中止任务](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1284-L1356) |
+| 单条请求不能继续 | 例如 Qwen3-Omni Talker 被抢占后无法仅靠首组码重建历史，该阶段选择报错，避免从第 0 帧重新合成。[模型约束](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/pipeline.py#L83-L90) · [错误处理](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/core/sched/omni_scheduler_mixin.py#L891-L903) | 终端报告失败时，Coordinator 不再等另一个终端成功。若中止广播失败，暂时保留该请求 ID 和准入名额，供后续中止或停机清理。[失败路径](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1464-L1492) |
+| 某个副本进程退出 | 若阶段仍有独立健康副本，可摘除故障副本并终止绑定它的请求。该阶段失去全部副本会扩大影响。启用权重共享时走共享组失败分支。[摘除与清理](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2136-L2195) | 多进程运行器检测到子进程死亡或 MPS 检查失败后进入 `fail_runtime`，令管线的待处理请求失败。无 MPS 时直接调用 `stop()`，有 MPS 时设置可用的致命事件通知上层。[巡检与失败处理](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/mp_runner.py#L1081-L1144) |
+
+**如何验证故障边界。** 同时跟踪甲、乙两条不同副本上的请求，再观察故障后的新请求丙。分别记录谁收到错误、谁继续输出、谁仍持有准入名额。幸存副本能接收丙，无法证明它能接着甲的上一帧继续生成。部分音频已播时还需防止重试造成重复播放。`[D]`
+
+另一个容易混淆的现象是消费者读取过慢。[SGLang-Omni 的全局积压](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1608-L1668) 默认上限为 1 GiB。超限时先驱逐最久未读的整条流。HTTP 响应头发送前，过载可能返回 503。对[已经开始的语音 SSE 接口](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/serve/speech_streaming.py#L223-L253)，应检查流内错误，已发部分音频时有 `partial_audio=true` 和 `action="discard"`。这是语音接口的约定，其他端点需分别核对。`[A]`
 
 ---
 
@@ -138,9 +165,9 @@
 
 #### 维度 5 · AR / Codec / CUDA Graph 策略与异构 KV 管理
 
-**核心工程张力**：全模态语音解码单条请求就要执行数百次极短的前向（Talker + MTP/Fast AR + ConvNet 声码器），Python/PyTorch CPU dispatch 税往往远超 GPU 算力耗时；与此同时，Thinker、Talker、Fast AR/MTP 拥有完全不同的 KV Cache 生命周期与采样随机性约束 `[B][D]`。
+同一条回复可能要重复执行数百次短前向。图捕获能减少主机重复发射的开销，但要先弄清楚图中的状态由谁保存、下次重放是否还能读取原来的缓冲区。`[D]`
 
-- **SGLang-Omni 从模型本质抽离的抽象边界与 Dual-AR 单图融合（详见[第 01 章](./01_全模态模型解剖与计算特征.md)、[第 10 章](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md)）**：
+- **SGLang-Omni 的帧内缓存与图重放（详见[第 01 章](./01_全模态模型解剖与计算特征.md)、[第 10 章](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md)）**：
   - 从模型状态看，Thinker 的分页 KV 和前缀复用、Talker 的连续嵌入历史、Fast AR 的帧内临时状态有不同的键与生命周期。应分别检查模型是否允许复用，以及帧间保留哪些缓冲。[Qwen3 Talker](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/talker_model_runner.py#L98-L193)、[Fish Runner](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/fishaudio_s2_pro/model_runner.py#L105-L170) `[A][D]`
   - [Fish S2 Pro 历史实验](https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/f11e8dee54a11b3d382208eabe7633745c1578ff/torch/cuda-graph/readme-2.md?plain=1#L1-L13)中，主干稳态吞吐从纯 eager 的 55.6 tok/s 增至单图的 88 tok/s，部分编译为 121 tok/s，全模型编译叠加单图后为 126 tok/s。最后的 2.27× 包含编译贡献，且不含声码器。[当前采样实现](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/fishaudio_s2_pro/sglang_model.py#L454-L508)允许语义 token 进行多项式采样，残差循环用 argmax。历史 PR 的 greedy 路径不代表当前全部实现。`[A][B]`
 
@@ -155,7 +182,7 @@
 
 #### 维度 6 · Diffusion 批调度、MixFusion 与 Sequence Parallel
 
-**核心工程张力**：图像与视频扩散模型是“超长二维/三维 token 序列 × 几十步迭代去噪 × 多变输入分辨率”的计算密集型任务，既面临静态分辨率批处理的 FIFO 队头阻塞，又面临超长视频注意力单卡 OOM 与延迟过高 `[B]`。
+一批大小不一的图，可能因为分辨率不同无法同时进入前向。单张超大图，即使独占整卡也可能放不下。前一个问题需要调度器识别哪些图能一起算，后一个问题需要评估如何让多卡共同处理长序列。`[D]`
 
 - **vLLM-Omni 的扩散执行与并行**
   1. **调度**。[请求和步级模式](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/feature/diffusion_continuous_batching.md?plain=1#L10-L24)通过 `step_execution` 和 `max_num_seqs` 组合。[调度输出](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/interface.py#L280-L298)记录单周期结果，可在执行前更新。[表 9](https://arxiv.org/html/2610.09307v1#S5.T9)中，单 H100、Qwen-Image 512²、20 步，步级模式将并发 1 提升到 8 后，吞吐从 0.412 增至 0.816 req/s，平均延迟从 2.42 增至 9.66 s。`[A][B]`
@@ -178,7 +205,7 @@
   - [协议处理](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/serve/realtime/protocol.py#L266-L273)中 `response.cancel` 作用于当前回复，`conversation.item.truncate` 用 `item_id`、`content_index` 和 `audio_end_ms` 指定截断位置。客户端还应提供 `event_id`，先检查能力声明。[发送控制器](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/session_delivery.py#L57-L94)限制发送进度，参考部署约 1 秒的提前量不能推成计算浪费上限。`[A][B]`
   - [Full-Duplex-Bench 实验](https://www.sglang.io/blog/omni-interactive-runtime)中，交互行为按单会话录制。MiniCPM-o 重叠处理恰当率 85.6%，Qwen3-Omni UTMOS 4.47。27B 级联的模型评判依据充分率为 87.2%，平均停止耗时 0.17 s。另做容量扫描，原生、轮次、级联分别测得 8、2、16 路。原生看单元迟到率，后两者看 p90 RTF，16 为配置准入上限。`[B]`
 
-- **vLLM-Omni 的广谱 Session-Oriented Control（详见[第 03 章](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)）**：
+- **vLLM-Omni 的会话控制（详见[第 03 章](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)）**：
   - 选择在同一 `Orchestrator` 上扩展 Session 控制层，核心架构亮点是**显式状态所有权切分**——注意力 Paged KV 留在 `Engine KV Pool`，非 KV 世界模型状态（latent rings、feature buffers）归口 **`Typed Session-State Layer`**（含字节统计、显存紧张时 host offload 与 `allocate/commit/view/reset/evict`），并以 **`Epoch / Turn Fences`** 丢弃旧轮次迟到片段 `[B]`。
   - [表 14](https://arxiv.org/html/2610.09307v1#S5.T14)聚焦 MiniCPM-o 流式表现，未直接测打断与历史回滚。同期实现中，Qwen3-Omni 在特定 duplex 和 ack_only 配置下可选[播放速率推算或 ASR 前缀校准](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/serving/realtime_duplex_api.md?plain=1#L93-L110)，两者互斥且默认关闭。MiniCPM 自动响应还提供[取消和未播 KV 回滚](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/serving/realtime_duplex_api.md?plain=1#L708-L734)。`[A][B]`
 
@@ -219,35 +246,28 @@
 
 ---
 
-#### 维度 10 · 核心工程权衡与技术债透明审计
+#### 维度 10 · 启动、运行与清理时各要检查什么？
 
 把已知限制写成启动前检查、运行时观测和故障清理三类验证。以下内容适用于本章指定的两个源码快照。
 
-| 归属框架 | 现存技术债 / 硬约束 | 源码或一手文档出处 | 工程规避手段 |
+| 归属框架 | 约束或风险 | 源码或一手文档出处 | 工程规避手段 |
 | :--- | :--- | :--- | :--- |
 | **vLLM-Omni** | CPU 池和设备池的复制路径不同 | [Mooncake TE](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/feature/omni_connectors/mooncake_transfer_engine_connector.md?plain=1#L107-L116) `[A]` | 固定网卡拓扑与载荷，分开测主机中转和 GPU 池 |
 | **vLLM-Omni** | 服务层 MixFusion 与 scheduler-paged KV 组合会报错，SP 或 CFG 并行度大于 1 时不能用 packed 路径 | [分页互斥](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/mixfusion/setup.py#L54-L61)、[并行限制](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/mixfusion/setup.py#L124-L134)、[回退](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/mixfusion/setup.py#L154-L164) `[A]` | 分池评估混合分辨率与独立大图 SP 配方，确认实际准入模式 |
-| **vLLM-Omni** | Graph Capture 同时禁用 CUDA 与 NPU 两种 Ulysses 重叠；`--api-server-count > 1` 拒绝含 Diffusion 流水线；`mp` 异步输出中途 abort 记账回收应按提交核实（`#6253/#6439/#6580`） | `sequence_parallel/`, `diffusion_runtime/` `[A][B]` | 扩散高并发前端在外层用 Nginx/Envoy 代理多独立实例；上线前对长尾取消做压测监控 `/dev/shm` |
-| **vLLM-Omni** | Talker `recompute_preemption="fail"` 不可抢占重放；深层 Sleep demapping 语义尚不完整 | `qwen3_omni/pipeline.py`, `2610.09307v1 §3.2` `[A][B]` | 调优 `reserved_blocks` 与并发准入防抢占；RL 训推共存优先用稳定验证的 **Level-1 Sleep/Wake** |
-| **SGLang-Omni** | 逻辑 Process **无单进程故障隔离**（任一子进程死亡由 `monitor_children()` 触发 `fail_runtime()` 级联关闭整管线） | `process_topology.html`, `mp_runner.py` `[A][B]` | 按故障切换目标部署独立实例，实测摘除与恢复时间 |
+| **vLLM-Omni** | 捕图时跳过 CUDA 与 NPU 的分块重叠。多 API 进程启动路径拒绝含扩散阶段的计划 | [重叠条件](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/attention/layer.py#L1494-L1502) · [启动检查](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L395-L406) `[A]` | 核对实际执行路径。扩散服务若要扩展前端，单独评估多实例部署及取消时的资源回收 |
+| **vLLM-Omni** | Qwen3-Omni Talker 被抢占后无法仅靠 token 历史重放 | [模型限制](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/pipeline.py#L83-L90) · [预留策略](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/core/sched/preemption_reserve.py#L3-L9) `[A]` | 记录并发、剩余块数与抢占失败率，验证准入策略 |
+| **SGLang-Omni** | 多进程运行器检测到子进程死亡时令管线的待处理请求失败 | [巡检与清理](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/mp_runner.py#L1081-L1144) `[A]` | 按故障切换目标部署独立实例，实测摘除与恢复时间 |
 | **SGLang-Omni** | 同卡共享需要单 SGLang 引擎、`tp=pp=1`、固定 `max_total_tokens`、架构获准并满足工厂约束 | [共享规则](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/docs/basic_usage/process_topology.md?plain=1#L160-L188) `[A]` | 不支持时按独立完整权重估算。MOSS TTS Local 需保留私有嵌入 |
 | **SGLang-Omni** | 普通 IPC 池收到发送方取消时保留未确认槽位，`mark_relay_failed=False`。超时或失败回调还会标记 Relay 失败。分页 KV 需要独立页租约 | [保留槽位](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/relay/cuda_ipc.py#L1125-L1134)、[KV 传输](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/comm/engine.py#L520-L548) `[A]` | 区分取消与超时，检查槽位计数和 Relay 健康 |
-| **SGLang-Omni** | EAGLE3 同步投机解码在 rewind/history cut 后，边界前位保留旧后继 token 可能降低该处接受率；跨机 Mooncake 不支持非 CUDA-alike GPU | `pipeline.html`, `comm/router.py` `[A][B]` | 高频打断会话评估 DFlash vs EAGLE3 接受率收益；先检查目标硬件的后端能力与跨机测试 |
+| **SGLang-Omni** | EAGLE3 同步投机解码在 rewind/history cut 后，边界前位保留旧后继 token 可能降低该处接受率；跨机 Mooncake 不支持非 CUDA-alike GPU | [EAGLE3 边界](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/docs/developer_reference/pipeline.md?plain=1#L112-L116) · [设备检查](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/comm/router.py#L369-L390) `[A][B]` | 高频打断会话评估 DFlash vs EAGLE3 接受率收益；先检查目标硬件的后端能力与跨机测试 |
 
 ---
 
-## 3. 演进时间线、文档-源码漂移与 Benchmark 口径严格审计
+## 3. 如何核对版本与评测口径
 
 以下把论文时间、实验提交与本书代码基线分开，避免用历史限制判断当前可用性。
 
-### 3.1 vLLM-Omni 2026 三级架构跃迁与 `ee8fdab1d` 缺陷透明审计
-
-```mermaid
-flowchart LR
-    S1["2026-02\narXiv:2602.02204v1\nvLLM 0.12.0\nstage_args 配置\n单 Stage 单引擎"] --> S2["2026-07\nQwen3-Omni 博客\n6 层递进优化栈\n差异 CUDA Graph\nAsync Chunk & Output"]
-    S2 --> S3["2026-10\narXiv:2610.09307v1\ncommit ee8fdab1d\n3 层配置 + 79 模型线\nMRv2 opt-in (含3项缺陷)"]
-    S3 --> S4["2026-12\n最新文档与 MixFusion\n废除 stage_args 升级 5 层解析\nMRv2 默认并移除 V1 Runner\n事件驱动 Orchestrator 默认"]
-```
+### 3.1 vLLM-Omni 的配置与引擎版本
 
 版本依据分别是[原始论文](https://arxiv.org/html/2602.02204v1)、[统一运行时报告](https://arxiv.org/html/2610.09307v1)、[版本记录](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/README.md?plain=1#L17-L26)与[配置快照](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/architecture_overview.md?plain=1#L319-L366)。
 
@@ -291,7 +311,7 @@ flowchart LR
 
 ---
 
-### 3.4 为什么严禁跨框架 Benchmark 裸比 + Apples-to-Apples 公平评测框架设计
+### 3.4 哪些结果能放在同一组实验里？
 
 把数据放在同一张表，是为了逐项标出需要对齐的差别。
 
@@ -303,62 +323,28 @@ flowchart LR
 | **vLLM-Omni [技术报告 Table 6/7](https://arxiv.org/html/2610.09307v1#S5.T6)**<br>*(2026-10-07, Nightly CI)* | **2× / 3× H100** | Fixed-Len-2500 / 900 | `C=1..32` | 2×H100 `C=32`: TTFT `507.8 ms`, E2EL `72.63 s`, RTF `0.630`；3×H100 `C=32` RTF `0.732` | H100 vs H200 显存容量与带宽代差（80 GB vs 141 GB），直接跨卡型对比严重失真 |
 | **SGLang-Omni [Full-Duplex 博客](https://www.sglang.io/blog/omni-interactive-runtime)**<br>*(2026-10-20)* | **1× H200** | Full-Duplex-Bench v1.0/v1.5 + 128 会话容量扫频 | `1..16` | Qwen3-Omni Turn-Based 单卡实时容量 **`2`** 并发（p90 RTF `< 1`），Native MiniCPM-o **`8`**，Cascaded **`16`**（达到配置准入上限） | 评测的是实时双工对话会话 SLA（含外部 VAD/打断/持续监听），与离线批处理请求吞吐完全不同维度 |
 
-#### 如何设计一套真正的 Apples-to-Apples 公平评测 Harness（7 条铁律）
+#### 自建对照评测时需要记录的七项条件
 
-若你的团队需要为生产选型自建双框架 AB 压测台，必须同时锁死以下 7 条工程契约 `[D]`：
+下面是一组评测建议。无法固定的条件也要在结果表中注明。`[D]`
 
-1. **物理环境严格同台背靠背**：同一台服务器、同一组 GPU（开启持久化模式并锁定频率/功耗上限）、绑定完全一致的 CPU NUMA 核心与内存通道、`HF_HUB_OFFLINE=1` 离线本地 NVMe 加载权重，消除网络与冷缓存抖动。
-2. **双轨配置对比（Default Track vs. Tuned Track）**：
+1. **物理环境。** 同一台服务器、同一组 GPU（开启持久化模式并锁定频率/功耗上限）、绑定完全一致的 CPU NUMA 核心与内存通道、`HF_HUB_OFFLINE=1` 离线本地 NVMe 加载权重，消除网络与冷缓存抖动。
+2. **默认配方和同成本调优分别评估。**
    - *Track A（开箱默认单卡/同卡数基线）*：均以官方默认配方运行，不手写偏心参数；
    - *Track B（同成本调优）*。固定 GPU 数、卡型与可用 CPU。vLLM-Omni 分别测异步分块与副本数，SGLang-Omni 分别测阶段融合和同卡复制。在支持的架构上独立切换 MPS 与共享开关。按卡报告有效吞吐与 p95 首包，保留未通过校验的组合。
-3. **客户端唯一时钟口径**：禁止混用各框架内部日志计时。由独立、引擎中立的客户端（同一进程/同机回环）统一打点：
+3. **客户端统一计时。** 由同一套客户端记录以下事件，服务端日志用于分段归因。
    - `TTFT`：HTTP 请求发出到收到首个非空文本 delta；
    - `TTFP / TTFA`：HTTP 请求发出到收到首个可解码有效 PCM 音频帧（须剔除仅含 `role="assistant"` 或空静音头部的伪首包）；
-   - 同时报告 **p50 / p95 / p99** 与均值，**严禁只比均值掩盖长尾抖动**。
-4. **双流量模式全覆盖**：同时执行**闭环并发扫频**（$C \in \{1, 8, 16, 32, 64\}$，测饱和吞吐与排队雪崩）与**开环泊松到达率压测**（Offered Rate $\lambda$ 扫频，真实模拟生产请求不等待上一条完成即到达的队头效应）。
-5. **强制对齐输入/输出长度分布**：固定完全相同的提示词集合、固定 `max_tokens` 与音频时长分布，至少覆盖短句交互（Seed-TTS EN）、长上下文（如 `2500/900`）与混合模态（Text-Only shortcut + Audio/Image/Video 混流）三类典型分布。
+   - 同时报告 **p50 / p95 / p99** 与均值，以便识别长尾抖动。
+4. **流量模式。** 分别执行**闭环并发扫频**（$C \in \{1, 8, 16, 32, 64\}$，测饱和吞吐与排队雪崩）与**开环泊松到达率压测**（Offered Rate $\lambda$ 扫频，真实模拟生产请求不等待上一条完成即到达的队头效应）。
+5. **输入与输出长度。** 固定相同的提示词集合和 `max_tokens`，按实际音频时长分桶，至少覆盖短句交互（Seed-TTS EN）、长上下文（如 `2500/900`）与混合模态（Text-Only shortcut + Audio/Image/Video 混流）三类典型分布。
 6. **先约定质量与稳定性判据**。同批请求统计语音 WER、停机失败率与说话人相似度。扩散输出用固定种子、配对像素指标与提示遵循或人工盲评分别验收。记录超时、失败、显存峰值、共享内存回收与重启。
-7. **透明公开全量可复现清单**：附带精确 commit SHA、启动命令、YAML/CLI 覆盖、CUDA/PyTorch/CANN 驱动版本及峰值显存（MiB），杜绝匿名黑盒对比。
+7. **复现材料。** 附带精确 commit SHA、启动命令、YAML/CLI 覆盖、CUDA/PyTorch/CANN 驱动版本及峰值显存（MiB）。
 
 ---
 
 ## 4. 五个值得验证的统一运行时设计问题
 
-以下是设计假设。图中节点表示要评估的能力，不代表两套项目已实现这些组合或承诺了发布时间。`[D]`
-
-```mermaid
-flowchart TB
-    subgraph L1["L1 · 统一协议与交互编排层 (Graph + Persistent Session)"]
-        API["统一接入面\nOpenAI HTTP/SSE · /v1/realtime Full-Duplex · OpenPI WS · VeRL-Omni RL"]
-        IG["持久会话与取消\n按回复识别在途内容\n按条目处理截断"]
-        API --> IG
-    end
-
-    subgraph L2["L2 · 自动拓扑编译器 (Auto-SPG + 5-Layer Config)"]
-        PROF["在线特征画像器\n同步粒度 × GPU-Busy% × 常驻状态规模"]
-        COMP["候选拓扑\n筛选白名单与设备约束\n分别评估 MPS 和 IPC 共享"]
-        PROF --> COMP
-    end
-
-    subgraph L3["L3 · 时间感知异构调度层 (Interaction-Timing-Aware Schedulers)"]
-        S_AR["AR / Dual-AR Scheduler\nMRv2 全图 + 同步投机解码 + 异构 KV 池"]
-        S_DIF["扩散调度\n混分池或独立 SP 池\n验证缓存与分页兼容性"]
-        S_RT["Deadline / Headroom 实时调度器\n对齐播放提前量与后台慢思考工具并发"]
-    end
-
-    subgraph L4["L4 · 载荷与传输条件"]
-        DP["普通张量\n按放置选择引用、IPC、SHM 或 RDMA"]
-        KV["分页 KV\n校验设备、TP、布局与页生命周期"]
-        DP --- KV
-    end
-
-    subgraph L5["L5 · 多硬件执行与通信"]
-        HW1["CUDA\n复制引擎、可选 MPS、图重放"]
-        HW2["Ascend NPU / ROCm / Intel XPU\nTriton-Ascend + NPUSHMEM · 异步 HCCL 侧流 · NIXL / Yuanrong TE"]
-    end
-
-    L1 --> L2 --> L3 --> L4 --> L5
-```
+以下问题可作为评测计划，结论取决于实际部署和测量结果。`[D]`
 
 1. **拓扑搜索**。能否先过滤非法组合，再按阶段队列时间、GPU-busy 和显存峰值选择融合边界与副本数？以相同硬件预算下的尾延迟和有效吞吐比较手调方案。
 2. **按载荷选择传输**。区分普通消息、离散先验和分页 KV。对每条路径记录设备复制次数、是否经主机、首次注册成本与失败后资源释放。
@@ -368,4 +354,4 @@ flowchart TB
 
 ---
 
-> **下一站阅读导引**：掌握双框架十维差异与口径审计方法后，请直接翻开本书收官实战包——[附录 · 全模态推理系统工程实战与推演手册](./附录_全模态推理系统工程实战与推演手册.md)，查阅八大生产选型决策树、六大排障调优 SOP、12 道量化架构推演题与 14 份一手资料及全书符号总目录。
+> 在 [附录 · 工程实战与推演手册](./附录_全模态推理系统工程实战与推演手册.md) 中，选一道与当前负载相符的推演题，先写下要记录的输入、阶段事件和失败条件，再核对解答。

@@ -6,9 +6,9 @@
 
 **盯住三张错峰涌入的生图请求。** 一张 H100 上正在跑 `Req-A`（20 步），走到第 10 步时，队列里突然来了 `Req-B`（30 步）和 `Req-C`（12 步）：
 - **按整请求批处理（Request Batch）**：`Req-B` 与 `Req-C` 必须干等 `Req-A` 走完剩下 10 步和 VAE 解码；更糟的是，不同总步数无法合批，FIFO 队首直接把后面全部堵死 `[B]`；
-- **按去噪步调度（Step-Level CB）**。若队列顺序、兼容性和槽位都允许，Tick 10 到来时 Req-B 与 Req-C 可加入当前批次。Req-A 和 Req-C 可以在各自结束后退出。[技术报告表 9](https://arxiv.org/html/2610.09307v1#S5.T9)另测了步级路径内的并发扫描。Qwen-Image 512²、20 步、单张 H100，C=1 到 8 时吞吐由 0.412 增至 0.816 req/s，峰值显存增加 5 MiB。这一对照改变了并发度。`[B][D]`
+- **按去噪步调度（Step-Level CB）**。若队列顺序、兼容性、首步混合策略和槽位都允许，Tick 10 到来时 Req-B 与 Req-C 可加入当前批次。Req-A 和 Req-C 可以在各自结束后退出。[技术报告表 9](https://arxiv.org/html/2610.09307v1#S5.T9)另测了步级路径内的并发扫描。Qwen-Image 512²、20 步、单张 H100，C=1 到 8 时吞吐由 0.412 增至 0.816 req/s，峰值显存增加 5 MiB。这一对照改变了并发度。`[B][D]`
 
-先通过下方交互式分镜蓝图，一屏看清 **Request Batch 队头阻塞、Step CB 7 步动态插队与下一章 MixFusion 切块** 的递进关系：
+图中先看整批执行为何会让相容的请求排队，再看怎样在步间接纳新成员。第三个视角展示新成员如何改变整批的切块预算。
 
 ```arch:diffusion-cb-mixfusion
 ```
@@ -70,39 +70,20 @@
 
 ```mermaid
 flowchart TB
-    client["Stage Client (ZMQ / Inline 调用方)"]
-
-    subgraph stage["Diffusion Stage 进程 (StageDiffusionProc 或 Inline)"]
-        stageProc["StageDiffusionProc\nZMQ 传输与 Stage 生命周期"]
-        engine["DiffusionEngine\n准入 / 单繁忙循环 / RPC 排序 / Warmup / Abort"]
-        sched["BaseScheduler\nRequestScheduler | StepScheduler"]
-        exec["DiffusionExecutor\nuni | mp | ray"]
-        q["Per-Request asyncio.Queue\n统一每请求输出流"]
-
-        stageProc --> engine
-        engine --> sched
-        sched -->|"DiffusionSchedulerOutput"| engine
-        engine --> exec
-        engine --> q
-    end
-
-    subgraph workerLayer["Worker 执行层"]
-        wproc["WorkerProc\n(仅 mp 后端 IPC 与 AsyncOutputThread)"]
-        ractor["RayDiffusionWorkerWrapper\n(仅 ray 后端跨节点 GPU Actor)"]
-        worker["DiffusionWorker (WorkerWrapperBase)\n设备 / 通信组 / LoRA / Profiling / Sleep-Wake"]
-        runner["DiffusionModelRunner\nPipeline / 编译 / Cache / StepRequestState / InputBatch"]
-        pipe["Diffusion Pipeline\n模型前向计算"]
-
-        wproc --> worker
-        ractor --> worker
-        worker --> runner --> pipe
-    end
-
-    client -->|"process-backed: ZMQ"| stageProc
-    client -.->|"inline: 直接调用"| engine
-    exec -->|"mp: broadcast / result_mq"| wproc
-    exec -.->|"uni: 进程内直调"| worker
-    exec -->|"ray: Actor RPC"| ractor
+    client["Stage Client"] -->|"跨进程 ZMQ"| stageProc["StageDiffusionProc"]
+    stageProc -->|"提交请求"| engine["DiffusionEngine"]
+    client -.->|"内联直调"| engine
+    engine -->|"待调度请求"| sched["BaseScheduler"]
+    sched -->|"本轮执行清单"| engine
+    engine -->|"下发计算"| exec["DiffusionExecutor"]
+    engine -->|"分发结果"| q["每请求输出队列"]
+    exec -->|"mp · 消息队列"| wproc["WorkerProc"]
+    exec -.->|"uni · 进程内调用"| worker["DiffusionWorker"]
+    exec -->|"ray · RPC"| ractor["Ray Actor"]
+    wproc --> worker
+    ractor --> worker
+    worker -->|"设备与运行配置"| runner["DiffusionModelRunner"]
+    runner -->|"模型输入与步进状态"| pipe["Diffusion Pipeline"]
 ```
 
 **别把“Stage 进程”和“Worker 进程”混为一谈**：在 vLLM-Omni 中，Stage 决定对外接不接 ZMQ，Worker 决定内部用单卡直调（`uni`）、多卡子进程（`mp`）还是跨机 Ray Actor（`ray`），两套层级完全正交 `[B]`。
@@ -186,34 +167,25 @@ stateDiagram-v2
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant Exec as MultiprocDiffusionExecutor
-    participant Pump as ResultPumpThread (唯一读线程)
-    participant WMain as WorkerProc 主线程 (计算流)
-    participant AsyncT as AsyncOutputThread (d2h_stream 侧流)
-
-    Exec->>WMain: 广播 Req 1 前向 RPC (rpc_id)
-    WMain->>WMain: GPU 执行 Req 1 Forward + VAE Decode
-    WMain->>WMain: record_device_event() 记录 gpu_event
-    WMain->>AsyncT: 将 Req 1 (async_output_id, gpu_event) 推入打包队列
-    WMain->>Pump: 发送 COMPUTE_DONE (rpc_id, async_output_id)
-    Pump->>Exec: 兑现 _rpc_futures[rpc_id] (GPU 立即可调度下一请求)
-
-    par GPU 计算 Req 2 (主计算流)
-        Exec->>WMain: 广播 Req 2 前向 RPC (零气泡启动)
-        WMain->>WMain: GPU 执行 Req 2 Forward
-    and AsyncOutputThread 侧流打包 Req 1 (完全重叠)
-        AsyncT->>AsyncT: d2h_stream.wait_event(gpu_event)
-        AsyncT->>AsyncT: pin_memory + copy_(non_blocking=True)
-        AsyncT->>AsyncT: pack_diffusion_output_shm() (>= 1 MB 写 /dev/shm)
-        AsyncT->>Pump: 发送 OUTPUT_READY (async_output_id, shm_meta)
+    participant E as 执行器
+    participant P as 结果线程
+    participant W as 计算线程
+    participant A as 输出线程
+    E->>W: 请求 1 的前向
+    W->>A: 输出编号和事件
+    W-->>P: COMPUTE_DONE
+    P-->>E: 计算已结束
+    par 下一次计算
+        E->>W: 请求 2 的前向
+    and 上一次输出
+        A->>A: 等事件再复制
+        A-->>P: OUTPUT_READY
     end
-
-    Pump->>Pump: 解包 SHM 并在 _futures_lock 下兑现 _output_futures[async_output_id]
-    Pump->>Exec: 投递 Req 1 最终 DiffusionOutput
+    P-->>E: 交付图像 1
 ```
 
-机制中的四个工程细节决定了它的正确性与高吞吐 `[A][B]`：
+图示一次可能的到达顺序。[结果线程](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/executor/multiproc_executor.py#L923-L938)必须按消息类型和标识分派，下一次计算能否与本次输出重叠取决于是否有就绪请求。 `[A][B]`
+
 1. **防乱序到达竞态**：`WorkerProc` 先把打包任务入队给后台守护线程 `AsyncOutputThread`，再发送 `COMPUTE_DONE`；但操作系统线程调度可能导致 `OUTPUT_READY` 比 `COMPUTE_DONE` 更早到达 Executor。为此，`ResultPumpThread` 作为 `result_mq` 的唯一读取线程，收到 `OUTPUT_READY` 时先解包 SHM，再在 `_futures_lock` 保护下检查：若 `_output_futures[async_output_id]` 已注册则直接兑现，否则暂存进 `_completed_outputs` 字典等待主协程认领 `[A][B]`。
 2. **SHM 阈值判定**：`pack_diffusion_output_shm()` 以 **`max(view_bytes, storage_bytes)`** 对比常量 **`_SHM_TENSOR_THRESHOLD = 1 MB`** 决定是否落盘 `/dev/shm`（用 `max` 是为了避免大底层 storage 上的小视图意外通过 pickle 序列化导致隐性内存爆炸）`[A][B]`。
 3. **Request-Batch 独立拆分兑现**：当 `execute_model_batch` 同时跑多条请求时，Executor 通过 `_batch_split_map` 将批级 `async_output_id` 拆解为 `{batch_id}/{request_id}`，按每条请求独立兑现输出 Future `[A][B]`。
@@ -317,7 +289,7 @@ vLLM-Omni 在架构上做了一项极漂亮的化繁为简：**`DiffusionEngine`
    - Pipeline 须声明 `supports_request_batch = True`，`forward()` 接收 `DiffusionRequestBatch` 并按请求返回结果。Runner 核验数量后再按请求 ID 映射。[设计文档](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/feature/diffusion_continuous_batching.md?plain=1#L101-L103)列举 Flux、LTX-2、SD3、Qwen-Image 等示例。同期源码另有 [SDXL](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/models/sdxl/pipeline_sdxl.py#L49-L55)与 [Wan2.2 I2V](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/models/wan2_2/pipeline_wan2_2_i2v.py#L207-L218) 的支持声明。`[A][B]`
    - 支持**突发准入汇聚（Admission Coalescing）**：当 `request_batch_max_wait_ms > 0`、Pipeline 支持 request batch、关闭 step execution 且当前无运行请求时，Scheduler 短暂延缓新波次发车以聚合突发请求，直至队列满容、短暂稳定、超时或 Engine 停止 `[B]`。
 2. **Step-Level (`StepBatchSamplingParamsKey`)** `[A][B]`：
-   - **剥离了总步数与当前步进度限制**（例如 Qwen-Image 默认 `allow_mixed_step_phases=True` `[B]`）：只要形状、CFG、LoRA 与注意力调度键兼容，20 步的请求和 50 步的请求、刚进场第 0 步的请求和快收尾第 19 步的请求，全部可以自由混入同一个去噪步批次！
+   - **各自保存步进度**。兼容键相同的 20 步与 50 步请求可在步级组批。若一个刚进入第 0 步，另一个已到第 19 步，双方都要允许 `allow_mixed_step_phases` 才能通过[首步与后续步的混合检查](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/step_scheduler.py#L123-L142)。混分还有独立的预算条件。`[A]`
 3. **别把 `attention_schedule` 和 `attention_sigma_schedule` 的合批规则混为一谈** `[A][B]`：
    - **`attention_schedule`（含显式/继承来源位）**：虽然会按服务默认值解析，但兼容性键**显式保留了一个来源位**（source-bit）区分该值是用户显式传入还是继承自服务默认。原因在于：**显式传入的 schedule 会触发步数合法性校验，而继承默认值不触发校验**。因此，用户显式传入 `[]` 永不与省略该参数合批；即便用户显式传入的区间与服务默认值一字不差，也不会共享同一个兼容性键 `[A][B]`！
    - **`attention_sigma_schedule`（不含来源位）**：解析后只比较实际生效窗口，不携带来源位——显式传入与继承默认值只要窗口完全一致即可直接合批，窗口不同则不可合批 `[A][B]`。
@@ -351,19 +323,21 @@ vLLM-Omni 在架构上做了一项极漂亮的化繁为简：**`DiffusionEngine`
 在 `STEP_BATCH`（`max_num_seqs > 1`）运行时，每一次调度 Tick 在 `DiffusionModelRunner.execute_stepwise()` 中严格按 **7 个阶段**推进 `[B]`：
 
 ```mermaid
-flowchart LR
-    S1["1. KV 接收与\nprepare_encode\n(仅新准入请求)"] --> S2["2. 汇集构建\nInputBatch\n(存量 + 新请求)"]
-    S2 --> S3["3. 单次融合前向\ndenoise_step\n(跨不同 step_index)"]
-    S3 --> S4["4. 按 request_id\n边界切片 noise_pred"]
-    S4 --> S5["5. 逐请求独立推进\nstep_scheduler\n(私有 latents/step++)"]
-    S5 --> S6["6. 边界或末步触发\npost_decode\n(推入输出队列)"]
-    S6 --> S7["7. 状态回写散射 &\n终态退休/失效\n缓存 InputBatch"]
-    S7 -.->|"下一 Tick 步边界\n动态插入新到达请求"| S1
+flowchart TB
+    N["1 · 为新请求编码"] -->|"新状态"| B["2 · 组装 InputBatch"]
+    R["存量请求"] -->|"保留进度"| B
+    B -->|"各自的时间步"| D["3 · 批量去噪"]
+    D -->|"噪声预测"| S["4 · 按请求边界拆分"]
+    S --> U["5 · 更新私有状态"]
+    U -->|"到达输出边界"| O["6 · 解码并交付结果"]
+    O --> F["7 · 回写或释放状态"]
+    U -->|"继续去噪"| F
+    F -.->|"下轮保留未完成项"| R
 ```
 
 下面通过一个**具体推演标本**（Worked Example）直观演示不同总步数、不同到达时刻的 3 条兼容请求如何在步边界无缝插队与早退 `[D]`：
 
-> **推演设定**：`max_num_seqs = 3`，同分辨率兼容配置。
+> **推演设定**：`max_num_seqs = 3`，同分辨率且参数兼容，三条请求均允许首步与后续步混合。
 > - **Tick 0**：`Req-A`（总步数 $T_A = 20$）到达。第 1 步对其执行 `prepare_encode`；第 2–5 步批大小为 `1`（`[A: step 0->1]`）。
 > - **Tick 10**：`Req-A` 已行进至 `step_index = 10`；此时 **`Req-B`（总步数 $T_B = 30$）** 与 **`Req-C`（总步数 $T_C = 12$）** 刚刚抵达队列！
 >   - **Step 1**：`Req-A` 已在 Runner 拥有持久化 `StepRequestState`，**跳过编码**；仅为新准入的 `Req-B` 与 `Req-C` 执行一次 `prepare_encode`，各自拿到私有 `state.scheduler` 与初始噪声 latents。

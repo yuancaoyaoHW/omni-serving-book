@@ -1,19 +1,49 @@
 # 第 02 章：vLLM-Omni 演进与 Stage Graph 范式
 
-## 1. 为什么传统 LLM 引擎跑不动全模态语音回复？
+## 1. 用户同时要文字和语音，谁决定这次请求何时结束？
 
-**语音回复通常需要文本解码、逐帧声学生成和波形重建。三种计算适合的批大小、缓存与调度周期不同。** `[B]`
-
-**以视频问答为例。** 用户发来一段街景视频并要求用语音回答。Thinker 生成文本，Talker 预测音频帧，Code2Wav 把码本序列还原为波形。[原论文 §4.2](https://arxiv.org/html/2602.02204v1#S4.SS2) 给出的这类任务平均输入为 841.6 个 token，文本和音频输出均值分别为 150.9 个 token 和 545.4 个时间步。这些是样本均值。`[B]`
-
-**如何安排三段计算？** 上述音频输出步数约为文本输出的 3.6 倍，声码器则按块并行处理。拆成不同 Stage 后可以独立选择调度与资源配置。论文测得整套 vLLM-Omni 相对 Transformers 基线的 JCT 降低 91.4%、RTF 降低 90.7%，其中还包含图编译等实现差异。`[B]`
-
-**注意：逻辑 Stage 不等于操作系统进程。** 一个 Stage 只是拥有独立执行策略与性能目标的逻辑单元，部署时既可以拆卡隔离（如 30B Thinker 与 3B Talker 分卡），也可以同进程/同卡融合（如 Cosmos3 MoT 双塔共置单 Diffusion Stage）`[B]`。
-
-先通过下方交互式分镜蓝图，一屏看清 vLLM-Omni 2026 年末定型的 **5 层配置解析链、事件驱动 Orchestrator 与四类引擎演进**：
+给 Qwen3-Omni 一段街景视频，问“前面是什么灯？请说出来”。假设文字已经显示“红灯”，声音却只播到“红”。如果服务此时把请求标成完成，最后一个字就可能丢了。**同一条请求有两个出口，还需要一个只产生中间结果的阶段。** 读下面的图时，先找哪个模块能看到三个阶段的状态，再找哪个模块真正拿到了音频码本。
 
 ```arch:vllm-runtime-5layer
 ```
+
+### 1.1 一条请求里有两种“最后”
+
+以下按固定快照的 Qwen3-Omni-30B-A3B-Instruct 普通单轮请求走读。输入一次交齐，阶段间启用 `async_chunk`，客户端请求 `text` 和 `audio`。用 `R` 代指[前端分配的内部请求 ID](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/async_omni.py#L397-L406)，它还会成为阶段间关联数据的标识。后面的顺序示例用于解释控制流，未做 GPU 计时。
+
+打开 [pipeline.py 的三个阶段定义](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/pipeline.py#L42-L105)。Thinker（0）产生文本，也为 Talker（1）提供生成语音的条件。Talker 输出离散码本。Code2Wav（2）把码本还原为波形。只有 0 和 2 声明 `final_output=True`。因此 [AsyncOmni.generate](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/async_omni.py#L476-L497) 需要计算两个量。`[A]`
+
+| 字段 | 这次的值 | 控制哪个决定 |
+| :--- | :--- | :--- |
+| [final_stage_id](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/utils.py#L205-L213) | `2` | 从后往前找匹配模态的出口，确定这次计算最远需要走到哪里 |
+| [final_output_stage_ids](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/omni_base.py#L498-L507) | `[0, 2]` | 列出需要等到结束的所有输出阶段，编排器会转为集合 |
+
+只改一个条件，让同一份模型仅返回文字。两个值会变成 `0` 和 `[0]`。编排器跳过下游预提交，数据面也可[根据终点信息跳过发块](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/worker/omni_data_plane.py#L203-L218)。这只省去本次请求的语音计算。若希望启动时就省掉语音权重，要看[检查点是否关闭音频输出](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/pipeline.py#L135-L154)。`[A]`
+
+### 1.2 下游还没有输入，为什么先提交请求？
+
+**先把接收者建好，等数据就绪再计算。** 这样 Talker 有机会在 Thinker 仍在写后半句时开始工作。代价是系统要记录已提交但还不能跑的请求，并在失败或取消时清理。沿着 `R` 可以看到四次职责交接。
+
+1. **前端把目标交给引擎。** [AsyncOmni](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/async_omni.py#L529-L547) 调用 `add_request_async`。引擎把输入、分阶段采样参数和两个终点字段打包成 [StageSubmissionMessage](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/async_omni_engine.py#L454-L484)，再[等请求队列接受它](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/async_omni_engine.py#L945-L975)。此时接受的是一条命令，模型可以还没执行。
+2. **编排器确定要启动哪些阶段。** `_handle_add_request` 在 [request_states 中记录 R](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L4680-L4704)，然后[先提交入口阶段](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L4750-L4771)。提交成功、开启分块且终点超过入口，才调用 `_prewarm_async_chunk_stages`。如果入口没有 `prompt_token_ids`，[只让这条请求失败](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L4001-L4028)，避免下游永远等不到输入。
+3. **每个 StagePool 选择自己的执行副本。** 给下游的[占位请求](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L4139-L4183)沿用 `R`，以 `[0] * next_prompt_len` 占住输入长度，清空原始多模态数据，并设置上游发送端信息 `payload_sender_info`。这样不用为 Talker 和 Code2Wav 各复制一份视频。副本绑定及取消见[第 03 章](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)。
+4. **阶段内调度器决定何时能跑。** [OmniSchedulingCoordinator](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/core/sched/omni_scheduling_coordinator.py#L469-L508) 在缺块时登记 `OmniChunkRecvHandle`，把 `R` 暂放到 `WAITING_FOR_CHUNK`。同批其他请求仍可参与调度。等本地收到就绪信号，或[需要处理末块、结束标记等情况](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/core/sched/omni_scheduling_coordinator.py#L533-L548)，`R` 才有机会重新入选。占位的零不会被当成真实语音条件。`[A]`
+
+**那句“红灯”到底从哪儿过去？** Thinker 发给客户端的文字和发给 Talker 的表示走不同路径。[Runner 数据面](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/worker/omni_data_plane.py#L992-L1021) 调用 `send_chunks`，由[模型适配函数](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/model_runner/omni_connector_payload_transport.py#L2099-L2133)把一次前向的结果变成可交接的载荷。编排器[判断下一阶段已接收分块后跳过整包转发](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2806-L2814)，否则同一段输入可能被交付两次。第 03 章会拆开第一块和后续块的字段。`[A]`
+
+### 1.3 音频已经生成，为什么还会等 Talker？
+
+假设编排器按 **0、2、1** 的顺序收到三个结束事件。Talker 已将末块直接交给 Code2Wav，它自己的完成消息和统计数据却可能晚到。下面只看 [_route_output 中处理普通输出的分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2744-L2785)，省略中途已发送的数据块。`[A]`
+
+| 刚收到的事件 | 已结束的输出阶段 | 已结束的全部阶段 | 对客户端的动作 |
+| :--- | :--- | :--- | :--- |
+| 0 文本完成 | `{0}` | `{0}` | 可交付文本，整条请求仍未结束 |
+| 2 音频完成 | `{0, 2}` | `{0, 2}` | 出口齐了，先将终态消息存入 `pending_final_output` |
+| 1 声学生成完成 | `{0, 2}` | `{0, 1, 2}` | [补发终态并清理](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2859-L2866)，保留上游用量与停止原因 |
+
+第一项判断能防止按文本结束过早截断音频。第二项判断只在这里讨论的分块传输、非续传输入等条件下生效，保护晚到的统计信息。若顺序换成 0、1、2，最后一次收到音频时两项条件都已满足，就不用暂存。输出处理器吞掉终止标记时还有[原始终态的补偿分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2622-L2651)。`[A]`
+
+**为什么值得把三个阶段分开调度？** [原论文 `4.2](https://arxiv.org/html/2602.02204v1#S4.SS2) 中，视频任务平均输入 841.6 个 token，输出 150.9 个文本 token 和 545.4 个音频时间步。声学迭代数约为文本的 3.6 倍，波形重建又按块工作。分开后可以为三者选择不同的批大小和并发度。实际收益还受传输、排队和编译影响。`[B][D]`
 
 <details class="ch02-note">
 <summary>本章版本基线、系统坐标与 60 秒架构不变量速查卡</summary>
@@ -33,7 +63,7 @@
 2. **Entrypoint 边界（`ENTRY-INV-001/002`）**：Entrypoint 只做参数单次归一化、Stage-0 预处理、输出渲染与连接取消，**绝不实现跨 Stage 路由或生命周期策略**；`vllm_omni/protocol/` 严禁反向依赖 `engine/entrypoints/model_executor/worker/clients` `[A][B]`。
 3. **Orchestrator 垄断路由（`ORCH-INV-001/002/100`）**：**仅 Orchestrator 拥有跨 Stage 路由权**，Stage Clients 与 Workers 严禁私自转发下游；请求一旦进入终态必须满足**终态单调性（Terminal Monotonicity）**，严禁再转发新工作 `[A][B]`。
 4. **控制与数据分层**：Orchestrator 推进请求。引擎负责阶段内调度、KV 分配和去噪。普通载荷可以走 OmniConnector，原生分页 KV 另有专门的连接器契约。`[A][B]`
-5. **配置所有权边界**：历史 `stage_args` 已彻底移除；`PipelineConfig` 是逻辑拓扑唯一真相源，`DeployConfig` 仅管放置/副本/连接器不得改图，per-stage 覆盖优先于全局值，`VllmConfig`/`OmniDiffusionConfig` 仅在目标物理进程内本地物化（transport-safe）`[A][B]`。
+5. **配置所有权边界**：历史 `stage_args` 已彻底移除；`PipelineConfig` 是逻辑拓扑唯一真相源，`DeployConfig` 仅管放置/副本/连接器不得改图，per-stage 覆盖优先于全局值，本地 LLM 启动规划会提前构造 `VllmConfig`，详见第 4.1 节`[A][B]`。
 6. **AR 运行时边界（`AR-INV-001/002/003`）**：保留上游 vLLM 调度与 KV 语义；多模态数据须经显式适配器（如 `SchedulingMetadataAdapter`）转换；Worker 与 Model Runner 严禁执行跨 Stage 路由 `[A][B]`。
 
 </details>
@@ -49,7 +79,7 @@
 | **控制循环** | 简化 `Orchestrator`（轮询 + per-request dict） | `OrchestratorRequestState` + modality-set completion；事件驱动仅 Qwen3-TTS 默认 | **事件驱动全面默认**（PR `#8675`，`VLLM_OMNI_EVENT_DRIVEN_ORCH=0` 回退 1 ms 轮询） |
 | **AR/Gen 引擎** | vLLM `0.12.0` 单一 AR 引擎 + 基础 Diffusion 引擎 | **4 类引擎**（AR / Gen / Diffusion / AR–Diffusion）；per-stage 混排 V1 与 opt-in MRv2 | **MRv2 全面转正**，历史 V1 后台构建器与 GPU/NPU/XPU V1 Runner 已移除 |
 | **水平扩展与缓存** | 单 Stage 单引擎，Ray 跨机 | 一等 `StagePool` + `Omni DP Coordinator` + 跨范式 `AR→DiT` Paged KV | 多 API 进程 + 多 Stage-0 副本自动切换 **`processor-only cache`** 防缓存失配 |
-| **模型与生态规模** | Qwen2.5/3-Omni, BAGEL, MiMo-Audio, 少量 DiT | **6 大工作负载族 79 条模型线**、5 大硬件平台、Session 控制、VeRL-Omni RL | 叠加 MixFusion 混合分辨率 GCD 批处理、零 SM Copy-Engine SP 等深度算子栈 |
+| **模型与生态规模** | Qwen2.5/3-Omni, BAGEL, MiMo-Audio, 少量 DiT | **6 大工作负载族 79 条模型线**、5 大硬件平台、Session 控制、VeRL-Omni RL | 叠加 MixFusion 混合分辨率 GCD 批处理、CUDA 远端复制引擎和 NPU 分块交换 |
 
 **面向输出模态的核心 Serving 指标词表 `[B]`**（优化目标由输出模态决定，而非模型名称）：
 
@@ -68,45 +98,23 @@
 
 ## 2. 第一代破局（2026-02）：Stage Graph 三函数如何拆开单体胶水？
 
-### 2.1 中央厨房类比：为什么三种工序必须拆开调度？
+### 2.1 把三次 generate 串起来，会多等什么？
 
-想象一座中央厨房，一份“全模态套餐”需要三道完全不同工艺的工序：第一道是**主厨切配爆炒（Thinker，30B MoE 文本推理）**，一次只需翻炒 150 下；第二道是**拉面师傅高频拉丝（Talker，3B MoE + 5 层 MTP 声学解码）**，同一份订单要高频重复 545 个极短动作；第三道是**蒸箱批量定型（Code2Wav，200M 并行 ConvNet 声码器）**，根本不需要逐拍循环，直接按盘批量压制即可。
+可以先把 Thinker 跑完，收集整段中间表示，再调用 Talker，最后让声码器一次合成整句。这样容易实现，但第一段语音要等后半句文字生成完，三段还需要自己协调批次、缓存和失败恢复。若多个请求有长有短，按整批交接又会让短请求多等一轮。`[D]`
 
-传统的开源 LLM 服务框架（如早期 vLLM、SGLang）是一台为纯文本精雕细琢的 **Step-Centric（以解码步为中心）** 流水线：框架内部写死了“固定文本 Prompt → 统一调度器迭代步 → 顺序吐出文本 Token”的契约，模型开发者只需实现一个面向单步张量批处理的 `forward()`。
-
-当 Any-to-Any 多模态模型出现时，这套单一抽象瞬间出现**结构性错配** `[B]`（`2602.02204v1` §2.1–§2.2）：
-- **架构异构**：2026-02 论文将 Any-to-Any 模型归纳为两大主范式——
-  1. **多自回归 LLM 解码器串联（Multiple AR LLM Decoders）**：以 **Qwen2.5-Omni / Qwen3-Omni**（多模态编码器 → Thinker LLM → Talker LLM → DiT/CNN Vocoder）和 **Ming-Omni** 为代表；
-  2. **AR LLM + 专用生成器（AR with Specialized Generators）**：如 **GLM-Image**（Semantic-VQ + VAE → 9B GLM-4 AR 语义 token → 7B 单流 DiT）、**LongCat-Flash-Omni**（560B MoE → 轻量 LSTM/CNN 声码器）、**Step-Audio**（130B LLM → DiT flow-matching 梅尔频谱 + Vocoder）以及 **BAGEL**（Mixture-of-Transformers，同一模型内由理解专家 AR 与生成专家 Rectified Flow 共享/传递 KV）。
-- **手工编排的两大系统灾难**：由于固定 I/O 类型无法把多个异构组件装进传统 LLM 引擎，早期开发者被迫在引擎外部写单体胶水脚本——先跑完 Thinker 的 `generate()` 抠出 hidden states，再送入自定义 Talker `generate()`，最后喂给 Vocoder。这直接酿成两场灾难：
-  1. **现代 Serving 优化全军覆没**：无法将单个 Stage 接入统一调度器，导致 **Continuous Batching** 与 **Chunked Prefill** 全部失效，只能退回低效的离线整批或单请求串行；
-  2. **资源强耦合与显存/算力错配**：所有子模型捆绑在同一单体进程内，无法为 30B Thinker 分配高显存 + TP=2 的同时，给高步数低显存的 Talker 单独配高并发实例，也无法把轻型 Vocoder 拆出复用空闲算力。
+[早期论文](https://arxiv.org/html/2602.02204v1)给出两类典型结构。Qwen 系列串联多个自回归解码器，语音阶段有自己的解码步。另一类让自回归模型给专用生成器提供条件，例如 GLM-Image 给 DiT 传递离散视觉先验。**各阶段可独立组批，关键在于明确什么数据达到什么条件后能交给下一段。** `[B]`
 
 ### 2.2 2026-02 破局方案：Stage Graph 三函数抽象
 
 2026 年 2 月，vLLM-Omni 原始论文（arXiv:`2602.02204v1` §3.1–§3.2）基于 `vLLM 0.12.0` 给出了第一代解法——**Stage Graph** 前端抽象，将“模型开发者的计算逻辑”与“运维者的资源部署策略”解耦开来 `[B]`：
 
 ```mermaid
-flowchart LR
-    subgraph Dev["Model Developer Interface (2026-02 Stage Graph)"]
-        direction LR
-        S0["Stage 0 · Thinker\nPreProcess: mm_encode (per-req)\nForward: thinker_forward (Batch)"]
-        E01["Edge: Thinker2Talker\nTransfer Fn (one-shot)\nSave hidden states & parse"]
-        S1["Stage 1 · Talker\nPreProcess: process_input (every decode iter)\nForward: talker_forward (Batch)"]
-        E12["Edge: Talker2Vocoder\nTransfer Fn (one-shot)\nSave codec tokens & parse"]
-        S2["Stage 2 · Vocoder\nForward: dit_decode (Batch)"]
-        S0 --> E01 --> S1 --> E12 --> S2
-    end
-
-    subgraph Runtime["Backend Execution (vLLM 0.12.0 Base)"]
-        Orch["Orchestrator\n(Stage Graph / Queues / Data Store)"]
-        Eng["Independent Stage Engines\n(AR: Scheduler + KV Mgr + Runner;\nDiT: Flash/SAGE/Turbo Attn + TeaCache + SP)"]
-        Conn["Unified Connector\n(Inline Queue / SHM / Ray + Mooncake)"]
-        Orch <--> Eng
-        Eng <--> Conn
-    end
-
-    Dev -.->|"Declarative Topology"| Runtime
+flowchart TB
+    IN["各请求的输入"] -->|逐条整理模态条件| PRE["PreProcess · 构造本步输入"]
+    PRE -->|调度器选中的请求一起计算| FWD["批量前向"]
+    FWD -->|本阶段仍需解码，保留状态| PRE
+    FWD -->|产生可交接的中间结果| EDGE["Transfer · 按请求整理载荷"]
+    EDGE -->|文本表示或声学码本| NEXT["下一阶段独立组批"]
 ```
 
 这套早期范式要求模型开发者只需实现三类正交钩子函数 `[B]`：
@@ -116,7 +124,7 @@ flowchart LR
 
 ### 2.3 2026-02 奠基实测：拆出 Stage Graph 到底值多少钱？
 
-在单机 **2×80GB 加速器、24 CPU cores、192 GB RAM** 的实验床上（对比 Hugging Face Transformers / Diffusers / 各模型官方实现），2026-02 论文首次定量证明了 Stage Graph 范式的结构性收益 `[B]`（`2602.02204v1` §4.1–§4.3, Figs. 6–8, Table 1）：
+在单机 **2×80GB 加速器、24 CPU cores、192 GB RAM** 的实验床上（对比 Hugging Face Transformers / Diffusers / 各模型官方实现），2026-02 论文报告了整套实现的端到端差异。表中同时改变了引擎和算子等条件，无法单独归因于 Stage Graph `[B]`（`2602.02204v1` §4.1–§4.3, Figs. 6–8, Table 1）：
 
 | 评测模型 | 测试负载与部署配置 | 对比基线 | vLLM-Omni 实测收益 | 暴露出的系统级根因 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -209,7 +217,7 @@ flowchart LR
 > 2. **缺陷二 · Text-Only 路由吞吐倒退与高并发进程退出（Table 5 Caveat）**：在 1× H200 Fixed-Len-2500/900 纯文本路由测试中，MRv2 在 $C=32$ 下反而慢于 V1（TTFT 约 `1.0 s` vs V1 `860.1 ms`，E2EL 约 `16.5 s` vs V1 `13.73 s`）；更严重的是，在两次独立实验的第三次 $C=32$ 重复测试中，Thinker 意外退出导致 **32/128 请求直接失败**，报告因此拒绝将 MRv2 纳入 Table 5 正式结果 `[B]`。
 > 3. **缺陷三 · 13% 停机失败引发 Whisper WER 暴涨 8 倍（§5.6 Table 14 Caveat）**：在 MiniCPM-o 4.5（1× H200）测试中，opt-in turn-mode MRv2 profile（PR `#8222`）表面速度惊人（$C=8$ 下 TTFP 仅 `658 ms`、吞吐高达 `5.49 req/s`，远超 V1 默认的 `1533.4 ms` / `2.100 req/s`），但语音质量核验暴露致命问题——**MRv2 无法可靠触发停止符（does not stop reliably）**，在 **13%** 的输出中会在目标语句结束后继续胡言乱语追加无关语音，导致 128 条输出的 Whisper **WER 从 V1 默认的 `1.6%` 飙升至 `12.9%`**（即便换用原生 chat template 仍高达 `11.0%`）！论文果断拒绝将其列为有效加速结果。此外，MOSS-TTS-Local 的基础 MRv2 吞吐（`144 audio s/s`）亦一度低于 V1 默认（`181.1`），直到引入专属 low-latency profile（PR `#8213`）才提升至 `239.2 audio s/s`（WER `3.9% → 3.6%`）`[B]`。
 
-这段实证史给所有全模态 Infra 工程师上了一堂极其珍贵的课：**对于带自定义多码本采样、动态停止符与跨阶段辅助输出的 AR/Codec 模型，端到端 WER / 音质与停机率核验必须作为图编译与 Runner 重构的硬性发布门禁，绝不能只盯 TTFP 和 `req/s`！**
+重构 Runner 或启用图编译时，应把语音转写错误率、音质、正常停止率和首包延迟放在一起比较。生成过短或重复的语音可能使吞吐数据失去可比性。
 
 ### 3.4 多硬件平台插件（`OmniPlatform`）、附加式效率栈与上游解耦生态
 
@@ -229,49 +237,29 @@ flowchart LR
 
 到了 2026 年 12 月的官方最新架构基线（`design/architecture_overview/` 及五大核心模块设计文档），vLLM-Omni 针对 2026-10 暴露的配置碎片、轮询延迟与双套 Runner 维护负担，完成了三项决定性的架构收敛（可回顾开篇的交互式分镜蓝图）`[A][B]`。
 
-### 4.1 彻底移除 `stage_args`：5 层单向配置解析流水线
+### 4.1 配置解析如何把三个阶段落到具体副本？
 
-下图按[配置解析入口](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/resolver.py#L216-L252)展开。核对某个配置时，先确定使用的部署文件和平台覆盖，再读最终的 Stage 参数。`[A]`
-
-早期 `stage_args` YAML 把模型拓扑、并行参数、设备 ID 与引擎启动参数混杂在同一张字典表里，导致新增硬件平台或修改部署副本数时极易破坏模型图一致性。2026-12 最新代码**彻底移除了历史 `stage_args` 路径**，确立了严格的 **5 层单向配置解析流水线** `[A][B]`（`architecture_overview/#configuration-and-runtime-resolution`）：
+早期 `stage_args` 把拓扑、设备和启动参数放在同一处。[当前部署加载器](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/stage_config.py#L1473-L1480)发现旧格式会直接报错。现在要把 Talker 从一份增加到两份，首先要分清两种关系。`input_sources=(0,)` 表示它读取 Thinker 产生的数据，`devices` 表示它可以在哪块卡上运行。增加一份 Talker 并不增加从 Thinker 到 Code2Wav 的逻辑步骤。`[A]`
 
 ```mermaid
-flowchart LR
-    L1["Layer 1 · Authoring Inputs\nPipelineConfig (Topology SoT)\n+ DeployConfig (Placement/Replicas/Connectors)"]
-    L2["Layer 2 · Resolution Boundary\nresolve_omni_config()\nStageConfigFactory.create_from_model()\nVllmOmniConfig.from_pipeline_config()"]
-    L3["Layer 3 · Startup Hand-off\nOmniConfigResolution\n(Effective PipelineConfig +\nTyped StageConfigs)"]
-    L4["Layer 4 · Launch Planning\nStageRuntime\n(Private ReplicaInitPlan,\nDevice Locks & Rollback)"]
-    L5["Layer 5 · Engine Materialization\nLocal Process Only:\nVllmConfig /\nOmniDiffusionConfig"]
-
-    L1 --> L2 --> L3 --> L4 --> L5
+flowchart TB
+    P["PipelineConfig"] -->|谁依赖谁，谁能对外输出| R["resolve_omni_config"]
+    D["DeployConfig"] -->|设备、副本数、连接器| R
+    R -->|交付有效拓扑和逐阶段配置| S["StageRuntime"]
+    S -->|校验编号，计算副本布局| L["ReplicaInitPlan"]
+    L -->|启动或连接每份引擎| C["Stage 客户端"]
+    C -->|同一阶段的客户端归入一个池| POOL["StagePool"]
 ```
 
-**六条配置所有权铁律（先记这六条，再看源码细节）** `[A][B]`：
-1. `PipelineConfig` 是逻辑 Stage 拓扑、执行类型、模型能力及依赖边的**唯一真相源**；
-2. `DeployConfig` 仅描述设备放置（`devices`）、副本数（`num_replicas`）、Connector 与部署默认参数，**严禁重定义模型图**；
-3. CLI 与 Python 覆盖参数在 Layer 2 解析边界统一合并，且 **per-stage 覆盖严格优先于全局值**；
-4. `OmniConfigResolution` 是 `AsyncOmniEngine` 与 headless 启动的唯一交接信封，保证 `pipeline_config` 与类型化 `stage_configs` 拓扑完全一致（含动态注入阶段）；
-5. `StageRuntime` 拥有启动规划与副本生命周期，生成的 `ReplicaInitPlan` 是**运行时私有对象**而非用户配置；
-6. `VllmConfig` 与增强后的 `OmniDiffusionConfig` **仅在拥有该引擎的物理进程内本地物化**，确保控制面配置在跨进程传递时 100% transport-safe。
+**用一份 CUDA 配置走完五步。** 以下展示本地 LLM / Generation 流水线的依赖顺序。运行前可核查配置和代码，是否有足够显存仍需在目标设备上验证。
 
-<details class="ch02-note">
-<summary>核对 5 层配置解析源码类树与完整 <code>vllm serve</code> 手工追踪（Worked Trace）</summary>
+1. **定义拓扑。** [QWEN3_OMNI_PIPELINE](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/models/qwen3_omni/pipeline.py#L30-L105)声明两个 `LLM_AR` 和一个 `LLM_GENERATION` 阶段，同时为前两段指定整包与分块的不同适配函数。仅看 YAML 无法推断该用哪个字段给 Talker。
+2. **选择部署。** 根据 [Stage 0 和 1 的 devices](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe.yaml#L41-L73)、[Stage 2 的 CUDA 覆盖](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe.yaml#L90-L105)，标准 CUDA 配置把 Thinker 和 Code2Wav 放在 GPU 0，Talker 在 GPU 1。它们仍各自接收请求、维护状态。显存比例和共享设备的并发还受平台配置影响。
+3. **交给启动器。** [resolve_omni_config](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/resolver.py#L216-L252) 合并覆盖项，在已注册流水线分支调用 `StageConfigFactory.create_from_model`，得到 [OmniConfigResolution](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/resolver.py#L26-L48)。启动器拿到有效模型图及与之对应的逐阶段配置，无需再猜测图中缺了哪个阶段。
+4. **展开副本。** [StageRuntime._prepare_stage_plans](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L750-L772) 计算副本布局。[编号校验](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L946-L969)要求 `stage_id` 从零开始并与列表下标一致，因为编排器直接以它索引阶段池。随后[本地 LLM 路径构造 VllmConfig](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L1013-L1068)，再将配置、设备和执行器写入各份 `ReplicaInitPlan`。这一步在启动具体副本前已经发生。
+5. **组装运行时。** [本地 LLM 副本初始化](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L1469-L1518)区分已有外部地址和需要自行启动两条路径。最后[按逻辑阶段组装 StagePool](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_runtime.py#L1619-L1653)，一个池持有一组副本客户端以及该阶段的输出处理器。`[A]`
 
-**强类型配置继承树（`vllm_omni/config`）**：统一基类 `BaseVllmOmniStageConfig` 派生出三类不可混用的类型化配置：`VllmOmniARStageConfig`（`StageExecutionType.LLM_AR`）、`VllmOmniGenerationStageConfig`（`StageExecutionType.LLM_GENERATION`）与 `VllmOmniDiffusionStageConfig`（Diffusion 阶段）`[A]`。
-
-**Worked Trace：一条 `vllm serve` 命令穿越 5 层配置解析的精确状态演化**
-
-> **输入命令与覆写**：
-> `vllm serve Qwen/Qwen3-Omni-30B-A3B-Instruct --omni --port 8091`
-> 附加部署覆写（`stage_overrides`）：Stage 1（Talker）与 Stage 2（Code2Wav）设 `num_replicas: 2, devices: "1,2"`，默认 CUDA 平台。
-
-1. **Layer 1（Authoring Inputs）**：模型注册路径依据检查点配置（`enable_audio_output=True`）通过 `resolve_qwen3_omni_pipeline()` 选中 `QWEN3_OMNI_PIPELINE`（含 3 个逻辑 Stage：`0: Thinker [LLM_AR]`、`1: Talker [LLM_AR, recompute_preemption="fail"]`、`2: Code2Wav [LLM_GENERATION]`，及两条 `async_chunk` 逻辑边与 `/v1/chat/completions` `EndpointRestriction`）；若检查点 `enable_audio_output=False`（如 Captioner），此处直接解析为单阶段 `QWEN3_OMNI_THINKER_ONLY_PIPELINE` `[A]`。`DeployConfig` 加载 `vllm_omni/deploy/qwen3_omni_moe.yaml`，并由平台探测器（NVML）自动合并 `platforms.cuda` 增量（`cuda_mps: true`、Stage 0 显存 `0.92` + `enable_prefix_caching: true`、`custom_ops: ["+rotary_embedding"]`、Stage 2 显存 `0.06`）`[A]`。
-2. **Layer 2（`resolve_omni_config()`）**：调用 `StageConfigFactory.create_from_model()` 与 `VllmOmniConfig.from_pipeline_config()`，把 CLI/JSON `stage_overrides` 合并进来——per-stage 覆盖生效：Stage 1 与 Stage 2 的 `num_replicas` 由 `1` 覆写为 `2`、`devices` 覆写为 `"1,2"`，而 Stage 0 维持默认 `1` 副本占用 GPU `0`。输出强类型列表：`[VllmOmniARStageConfig(stage=0), VllmOmniARStageConfig(stage=1), VllmOmniGenerationStageConfig(stage=2)]`。注意此时**尚未实例化任何 `VllmConfig`、未申请任何 CUDA 上下文**。
-3. **Layer 3（`OmniConfigResolution` 交接信封）**：校验逻辑边与 `stage_configs` 索引一一闭合，将只读的 `OmniConfigResolution` 递交给组合根 `AsyncOmniEngine`（对象完全可安全跨进程序列化）。
-4. **Layer 4（`StageRuntime` → `ReplicaInitPlan`）**：`StageRuntime.launch_stage_engines()` 将 3 个逻辑 Stage 展开为 **5 份物理 `ReplicaInitPlan`**（`Stage0-Rep0@GPU0`、`Stage1-Rep0@GPU1`、`Stage1-Rep1@GPU2`、`Stage2-Rep0@GPU1`、`Stage2-Rep1@GPU2`），申请设备锁、叠加进程级环境变量（如 `CUDA_VISIBLE_DEVICES` 与 MPS 开关），并挂好启动失败时的幂等回滚钩子（`STAGE-INV-200`）。
-5. **Layer 5（物理进程本地物化）**：5 个独立的 `StageEngineCoreProc` 子进程各自拉起后，才在**本进程内**把对应强类型 StageConfig 物化为 `VllmConfig`，分别加载各自子权重并构建独立的 `OmniARScheduler`/`OmniGenerationScheduler` 与 `StagePool` 客户端句柄。整个过程控制面零 CUDA 污染、零配置错位 `[A][B]`。
-
-</details>
+**可以自己推演一个变化。** 假设设备和容量允许，保留一份 Thinker，把 Talker 和 Code2Wav 各改为两份。这样产生五份副本计划，但仍有三个池。第 1 节的输出集合仍是 `{0, 2}`。若把副本号也放进完成集合，系统就可能等待根本没有接到 `R` 的另一份 Talker。`[D]`
 
 ### 4.2 MRv2 全面转正与 V1 Runner 移除
 
@@ -282,50 +270,38 @@ flowchart LR
 - **`OmniARModelRunner` / `OmniGenerationModelRunner`**：精细化 KV Cache 可用显存估算（主动剔除 PyTorch 缓存分配器中尚未分配的 CUDA Graph pool 保留内存，防止 OOM），并为每个请求暴露 `get_request_errors()` 局部错误掩码——单条请求异常仅标记自身 `FINISHED_ERROR`，**绝不污染同批正在解码的健康请求** `[A][B]`；
 - **`OmniAsyncOutput` + `NativeOutputWorker` + `OmniRunnerDataPlane`**：按 dtype/device 分组在环形容量槽位上异步完成 D2H 拷贝与 Connector 发布（详见 [第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md) 第 4 层拆解）。
 
-### 4.3 事件驱动 `Orchestrator` 控制面与完整推进状态机
+### 4.3 Orchestrator 怎样处理并发事件和取消？
 
-2026-12 快照的 [Orchestrator 默认开关](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L123-L143)启用事件驱动，为活跃副本建立读取任务。设置 `VLLM_OMNI_EVENT_DRIVEN_ORCH=0` 可退回定时轮询。事件驱动减少了空闲轮询，对尾延迟的影响需在目标负载上测量。`[A][D]`
+2026-12 快照的 [Orchestrator 默认开关](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L123-L143)启用事件驱动，为可用的 LLM 副本建立读取任务。Diffusion 仍[按池轮询并汇入同一分发队列](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L1676-L1688)。设置 `VLLM_OMNI_EVENT_DRIVEN_ORCH=0` 可退回定时轮询。事件驱动减少了空闲轮询，对尾延迟的影响需在目标负载上测量。`[A][D]`
 
 ```mermaid
-flowchart TD
-    IN["1. Entrypoint: AsyncOmni.generate()\nStage-0 Preprocess + Parameter Normalize"] --> ADD["2. AsyncOmniEngine.add_request_async()\nCreate OrchestratorRequestState"]
-    ADD --> SHORT{"3. Text-Only\nShortcut?"}
-    SHORT -->|"Yes: modalities=text"| SUB0["Submit Stage 0 Only\n(Skip Talker & Code2Wav)"]
-    SHORT -->|"No: Full Omni"| PRE["Prewarm async_chunk Downstream\n(_prewarm_async_chunk_stages -> WAITING_FOR_CHUNK)\n+ Submit Stage 0 via StagePool"]
-    SUB0 --> LOOP
-    PRE --> LOOP["4. Event-Driven Orchestrator Loop\n(PR 8675 default, env=0 fallback 1ms poll)"]
-    LOOP --> ERR{"5. FinishReason.ERROR\nor EngineDeadError?"}
-    ERR -->|"Yes"| FAIL["Intercept BEFORE Routing:\nEmit Request ErrorMessage /\nStagePool.evict_replica() + Cleanup"]
-    ERR -->|"No"| EMIT{"6. Client-Emitting\nStage Output?"}
-    EMIT -->|"Yes"| OUT["Demux to Client Queue\n(Concurrent Multi-Stage Streaming)"]
-    EMIT -->|"No"| NEXT
-    OUT --> NEXT{"7. More Downstream\nStages?"}
-    NEXT -->|"async_chunk edge"| SUPP["Data Moves on OmniConnector,\nSuppress Redundant CP Forward"]
-    NEXT -->|"batch edge"| FWD["_forward_to_next_stage_unguarded()\nSubmit to Sticky Replica"]
-    NEXT -->|"No"| DONE{"8. All Stages in\nfinal-output stage set\nDrained?"}
-    SUPP --> DONE
-    FWD --> LOOP
-    DONE -->|"No"| LOOP
-    DONE -->|"Yes"| CLEAN["9. Terminal State (ORCH-INV-100):\n_cleanup_request_ids() & Release Bindings"]
+flowchart TB
+    READ["副本读取输出"] -->|阶段号、副本号、结果| Q["串行分发事件"]
+    Q -->|单请求错误| FAIL["报告错误，清理受影响请求"]
+    Q -->|引擎失联| DEAD["检查共享权重与存活副本"]
+    Q -->|正常结果| ROUTE["更新完成集合"]
+    ROUTE -->|非终态的文本或音频| STREAM["向客户端交付增量"]
+    ROUTE -->|出口已齐，仍缺上游终态| HOLD["暂存最后一条消息"]
+    HOLD -->|其余阶段结束| DONE["交付并解绑"]
+    ROUTE -->|两项条件都已满足| DONE
 ```
 
-围绕这张状态机，有五项生产级控制面机制极易被忽略，却是线上稳定性的定海神针 `[A][B]`：
+图中普通输出沿用第 1 节的分块示例。下面逐一检查运行时在不同输入和故障下的分支。`[A]`
 
-1. **Modality-Set Completion（模态集合完成判定）**：
-   纯文本流水线只要最后一个 Stage 吐出 `EOS` 就结束了；但全模态请求往往**多个 Stage 并发向客户端吐数据**（例如 Qwen3-Omni 中 Stage 0 Thinker 吐文本流，Stage 2 Code2Wav 吐音频波形流）。Thinker 通常远早于 Code2Wav 结束！如果按单汇点或首结束判定，音频会被腰斩。因此 `OrchestratorRequestState` 为每条请求绑定一个 **`final-output stage set`**，只有当集合内**全部** Stage 均已排空完成，才触发 `_cleanup_request_ids()` 并释放副本亲和绑定（同时遵守 `ORCH-INV-100` 终态单调性）。
+1. **多路读取，为什么串行更新状态？** [每个副本的读取任务](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L1694-L1735)可以独立等候输出，[分发循环](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L1870-L1924)处理来自不同副本的事件。同一个请求可能同时收到文本和音频，顺序处理能避免两条路径各自判定“我是最后一个”并重复释放同一份绑定。第 1.3 节的两次集合判断仍然必要，因为事件到达顺序受传输影响。`[A][D]`
 2. **纯文本 Shortcut 跳阶段与开销实测**：
-   在混合在线流量中，同一实例既要服务语音对话，也要服务纯文本问答。当请求仅要求 `modalities=["text"]` 且流水线声明了 shortcut 时，Orchestrator 直接跳过 Talker 与 Code2Wav，零下游调度槽位、零连接器带宽占用（权重仍常驻显存服务并发语音）。
+   在混合在线流量中，同一实例既要服务语音对话，也要服务纯文本问答。当请求仅要求 `modalities=["text"]` 且流水线声明了 shortcut 时，Orchestrator 跳过 Talker 与 Code2Wav。两者的权重仍可常驻显存，为同时到达的语音请求服务。
    - 2026-10 报告 Table 4（2× H200 Random-MM）实测表明：纯文本跳阶段分支的 E2EL 稳定在 **`0.63–0.92 s`**（均 `< 1 s`）；
    - 但 Table 5（1× H200 Fixed-Len-2500/900）也给出了诚实的基线对比：对比纯 Thinker-only vLLM，$C=1$ 时 Omni text-only 差距在 **6%** 以内（TTFT `75.0 ms` vs `70.9 ms`，E2EL `3.79 s` vs `3.66 s`）；而在 $C=32$ 下，虽然两者 E2EL 几乎持平（`13.73 s` vs `13.67 s`），Omni 的 TTFT 仍高出约 **`298 ms`**（`860.1 ms` vs `562.4 ms`），报告坦承这部分高并发前端/编排开销尚未完全拆解归因 `[B]`。
 3. **One-Shot 流式输入契约（Resumable Stage 0）**：
    对于渐进输入（如增量文本 TTS WebSocket），Entrypoint 将首个分片作为 **resumable Stage 0 request** 提交；后续分片携带同一请求 ID 以 `streaming_update` 追加；收到 `end-of-stream` 时清除 resumable 标记；**任何携带未知 ID 的迟到分片会被直接丢弃**，彻底杜绝“复活”已中止或未准入请求。
 4. **多 API Worker（`--api-server-count > 1`）与 Stage-0 `processor-only cache`**：
    面对高并发下 CPU 密集型的多模态前处理与 HTTP/JSON 序列化，vLLM-Omni 支持通过 `--api-server-count` 启动多个独立 API Worker 进程（各自拥有前端处理器与独立 Orchestrator，共享同一组后端 Stage 引擎；**当前多 API 模式显式拒绝包含 Diffusion Stage 的流水线** `[B]`）。
-   此处隐藏着一个极其隐蔽的缓存一致性坑：在 OpenAI 请求路径中，前端 Renderer 是在**选定具体 Stage-0 副本之前**先做多模态预处理的；如果使用传统的单副本 LRU/SHM sender cache，请求被路由到未命中该缓存的新副本或刚发生淘汰的副本时，就会缺失完整多模态张量！因此 vLLM-Omni 在多副本/分布式部署启动时，会**自动将 Stage-0 前端多模态缓存切换为上游 `processor-only cache`**，确保发往任意副本的载荷张量始终完整自洽 `[A][B]`。
-5. **取消传播与局部故障隔离**：
-   - **调用方取消**：当客户端断开 ASGI 连接，`AsyncOmni.generate` 在取消作用域内以 `asyncio.shield` 保护有界超时（`ABORT_TIMEOUT_S`）的 `_abort_internal_requests`，通知 `Orchestrator._handle_abort` 按绑定副本分组下发中止，**必须等物理 EngineCore 确认 abort 成功后才提交输出处理器中止状态并释放绑定**，防止产生“孤儿计算（stranded stage work）”。对最终 AR 阶段中止会返回 `finish_reason="abort"` 与已生成前缀（直接支撑共置 RL 训练续跑），Diffusion 中止则保持整样本语义 `[A][B]`。
+   处理多模态输入时，前端可能在选定入口副本前就查到缓存。若这次省略图片张量，而被选中的副本并未缓存该图片，它就拿不到输入。[多副本的前端初始化](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_init_utils.py#L1752-L1775) 对指定类型的 LRU 或 SHM 发送缓存改用 `processor-only cache`，保留前处理复用，每次仍发张量。`[A]`
+5. **取消传播与局部故障隔离**。
+   - **调用方取消。** [AsyncOmni.generate](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/async_omni.py#L588-L595) 使用 `anyio.CancelScope(shield=True)`，让前端在连接断开时仍能执行清理。[中止函数](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/entrypoints/async_omni_base.py#L547-L573)先处理还在等候入队的提交，再有界等待后端中止。超时后只能尽力清理，不能据此断言 GPU 工作已经停止。[编排器](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L975-L1015)按阶段收集中止结果，最终 AR 阶段可以保留已生成的前缀。扩散阶段按整条样本处理。`[A]`
    - **纯 Diffusion 端点卫生与上游接口拒绝**：`AsyncOmni` 显式拒绝上游 `checkpoint_prepare/restore/state`（抛 `NotImplementedError`）；纯 Diffusion 模式下自动剥离 `/tokenize` 与 `/detokenize` 路由返回 `404` `[A][B]`。
-   - **单请求错误 vs 副本宕机**：下游返回 `FinishReason.ERROR` 时，`_process_llm_stage_outputs` 优先于正常路由拦截并仅令该请求报错；物理进程崩溃抛出 `EngineDeadError` 时，`Orchestrator._handle_dead_replica` 触发 `StagePool.evict_replica`——只要该 Stage 尚有存活副本，就仅令绑定到故障副本的请求失败，而不拖垮整个在线集群 `[A][B]`。
+   - **单请求错误与副本宕机**。普通单轮请求收到 `FinishReason.ERROR` 时，编排器[在正常路由前拦截错误](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L1252-L1276)。物理进程失联触发 [Orchestrator._handle_dead_replica](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2128-L2179)。独立副本模式下，若池内还有其他副本，主要影响已绑定到故障副本的请求。若使用共享权重，故障会终止共享组。`[A]`
 
 ---
 
@@ -337,17 +313,12 @@ flowchart TD
 | **2** | **只看吞吐与 TTFP 就盲目启用实验性 Runner / 图优化，跳过 WER 与停机率回归** | 2026-10 commit `ee8fdab1d` 实证：MiniCPM-o 4.5 MRv2 $C=8$ 吞吐飙升 `2.6×`，却因 **13%** 停机异常导致 Whisper WER 从 `1.6%` 暴涨至 `12.9%`；Qwen3-Omni text-only $C=32$ 出现 **32/128** 请求失败 `[B]` | 音频/全模态上线必须把 **Whisper WER + 正常 EOS 终止率 + 满并发重复压测** 作为发布硬门禁 |
 | **3** | **多 Stage-0 副本下沿用单实例 LRU/SHM 多模态发送端缓存** | OpenAI 前端预处理早于副本选择，不同 Stage-0 副本缓存状态不一致会导致张量缺失或解包崩溃 `[A][B]` | 依赖或显式验证多副本/分布式部署已自动切换为上游 **`processor-only cache`** |
 | **4** | **把 `--api-server-count > 1` 直接套用到含 Diffusion Stage 的服务** | 当前多 API Worker 模式显式拒绝包含 Diffusion Stage 的流水线，导致启动直接报错 `[B]` | 仅在纯 AR / 语音类 CPU 前端瓶颈流水线启用多 API Worker；Diffusion 扩展走 Stage/Replica 级方案 |
-| **5** | **在 Stage Client 或自定义 Runner 内“走捷径”直接把输出推送给下游 Stage 逻辑** | 违反 `ORCH-INV-001/002` 与 `AR-INV-003`，绕开 `OrchestratorRequestState` 导致取消泄漏、孤儿计算与 `final-output stage set` 提前关闭 `[A][B]` | 控制权（准入/亲和/中止/完成）100% 归 `Orchestrator`，数据面仅允许在预热后的 `OmniConnector` 上做受控载荷搬运 |
+| **5** | **在 Stage Client 或自定义 Runner 内“走捷径”直接把输出推送给下游 Stage 逻辑** | 违反 `ORCH-INV-001/002` 与 `AR-INV-003`，绕开 `OrchestratorRequestState` 导致取消泄漏、孤儿计算与 `final-output stage set` 提前关闭 `[A][B]` | `Orchestrator` 协调准入、推进、中止与完成，`StagePool` 维护副本绑定，已建立的分块通路可直接传输载荷 |
 
 ---
 
 ## 6. 本章小结与下章导航
 
-本章走完了 vLLM-Omni 控制面与抽象范式的完整演进弧线：从 2026-02 用 Stage Graph 打破 Step-Centric 束缚、到 2026-10 扩展至 79 条模型线并坦诚审计 MRv2 的工程代价、再到 2026-12 定型为 **5 层 `resolve_omni_config()` + 事件驱动 `Orchestrator` + MRv2 转正 + 四类异构引擎**。
-
-但控制面只回答了“**逻辑 Stage 如何编排**”，线上大规模服务还有三个更硬核的问题悬而未决：
-- 当某一个 Stage 成为吞吐瓶颈时，**`StagePool` 如何做到无共享通信世界地水平扩容与粘性路由？为何盲目拆卡反而可能跑输单卡融合？**
-- 四类异构载荷如何选择连接器？同样是 AR → DiT，传先验 ID、传完整 KV 载荷和直接导入目标分页有哪些区别？
-- 当交互升级为全双工实时语音、世界模型长时推演与 **VeRL-Omni** RL 训练 Rollout 时，控制面如何托管跨轮次状态与防串音？
+沿着一次请求调试，可以把三个问题分开查。文字有了却没有音频，先核对 `final_stage_id` 和下游预提交。Talker 已登记却迟迟不跑，查缺少哪个块以及 `WAITING_FOR_CHUNK` 的解除条件。末块已到却没有完成通知，再比较 `finished_final_output_stage_ids` 和 `finished_stage_ids`。三处问题需要的证据不同。
 
 请继续阅读 **[第 03 章：vLLM-Omni 副本池、跨 Stage 传输与 Session 控制](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)**；如果你希望直接看到这套运行时在 Qwen3-Omni 上逐层压榨 5.42× 吞吐与 89.3% TTFP 降幅的实战复盘，可跳转 **[第 04 章：Qwen3-Omni 多阶段推理六层优化复盘](./04_Qwen3-Omni多阶段推理六层优化复盘.md)**；若想对比 SGLang-Omni 对同一拓扑与通信问题的不同解法，可交叉参阅 **[第 08 章：SPG 拓扑理论与部署决策第一性原理](./08_SPG拓扑理论与部署决策第一性原理.md)** 与 **[第 12 章：双框架十维架构对决与口径审计](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)**。

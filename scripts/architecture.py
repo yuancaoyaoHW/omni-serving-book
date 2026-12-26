@@ -1,0 +1,90 @@
+"""Reader diagrams. Each numbered handoff owns its explanation and source links."""
+
+def edge(kind, route, label, trigger, detail, reason, refs):
+    # The tens and units digits identify the source and destination lanes (1-based).
+    return dict(kind=kind, src=route//10-1, dst=route%10-1, label=label,
+                trigger=trigger, detail=detail, reason=reason, refs=refs.split())
+
+
+def scene(key, label, question, lanes, *steps):
+    return dict(id=key, label=label, question=question, lanes=lanes.split(), steps=steps)
+
+
+def figure(title, *tabs):
+    return dict(title=title, tabs=tabs)
+
+
+FIGURES = {
+    "omni-landscape": figure("Qwen3-Omni · 一次提问，两路输出",
+        scene("why", "模型分工", "哪些计算可以并行，哪些必须等上一帧？", "Thinker 文字 Talker Code2Wav",
+            edge("data", 12, "文本 token", "先看到字", "Thinker 读入问题并逐个生成回答的 token。它们可以单独解码成字，文字出口不依赖声码器。", "只读字幕时，到这里就够了。若让文字等到音频合成完毕，最快的分支也得等最慢的分支。", "vPlan sStream"),
+            edge("data", 13, "语义与位置", "还要知道怎么说", "发音还需要知道哪些位置代表原始音频。普通单轮中，vLLM 合并所需的向量行，SGLang 可在首块带上隐藏行和位置，之后只送词号。", "只把屏幕上的字符串送过去会丢掉模型从输入音频中提取的信息。两套实现保留这些信息的方式不同。", "vRows vPrefill sStream"),
+            edge("state", 33, "帧内补全", "逐帧生成声音", "Instruct 每帧有 16 组离散码。Talker 先选首组，再由预测器补 15 组。SGLang 把当前帧的反馈存在 Talker 侧，下一步还要配上文本条件。", "把逐帧反馈留在本地，下一帧就不用等声码器跨进程答复。模型内部的反馈和对外发送的码本是两条依赖。", "qconfig mtp sFeedback"),
+            edge("data", 34, "码本帧", "凑成可解码的块", "Code2Wav 把一段码本还原为波形。以 vLLM 标准 CUDA 配置为例，首个完整窗口是 4 帧，按 12.5 Hz 对应 320 ms 声音。", "小首窗能让首包更早具备解码条件。后续放大窗口可以减少调用次数。320 ms 是声音长度，实际等待还受排队、计算和传输影响。", "model profile vCodes")),
+        scene("vllm", "vLLM-Omni", "为什么 Talker 还没收到语义就已经有了请求？", "编排器 Thinker Talker Code2Wav",
+            edge("control", 12, "入口请求", "确定两个出口", "AsyncOmni 选择最远阶段 2，并记录文本与音频出口 {0, 2}。Orchestrator 先向 StagePool 0 提交原始请求。", "最远阶段决定执行到哪里，出口集合决定哪些结果需要交付。只要文字时可以停在阶段 0。", "vOutput vStart vPlan"),
+            edge("control", 13, "占位与来源", "先登记下游", "async_chunk 路径也会预提交给 Code2Wav。相同请求 ID、占位长度和可选的 payload_sender_info 让下游知道等谁。没有块时挂在 WAITING_FOR_CHUNK。", "提前建立接收状态，就能在上游还在生成时接第一块。占位的零不能当成语义送进模型。", "vWarm vWait"),
+            edge("data", 23, "embed.prefill", "首词到达再发", "普通单轮的 thinker2talker_async_chunk 会暂存缺首词的提示。首块将多模态位置的隐藏行和其他位置的嵌入合成一份，后续可走 embed.decode。", "按位置保留所需行，避免重复传两份完整张量。可续传的会话有自己的拼接逻辑。", "vPrefill vRows vDecode"),
+            edge("data", 34, "codes.audio", "首窗满或到尾", "talker2code2wav_async_chunk 把码本按组展平。普通 CUDA 首窗 4 帧，下一完整窗带 4 帧历史和 25 帧新增，meta.left_context_size 标记重复长度。", "重叠部分给解码提供连续上下文。连续状态槽可只取新增帧，把整窗都当成新音频会重复播放。", "profile vCodes vSlot"),
+            edge("state", 41, "音频终态", "两个出口都完成", "假设 0 和 2 都已结束，1 的终态统计稍后才到。编排器先留住 pending_final_output，补齐已提交阶段的终态再发最后的结果。", "首包可以流出。保留最后的结果是为了把用量和结束原因交给调用方，也避免过早清理仍有事件的请求。", "vEnd vDrain")),
+        scene("sglang", "SGLang-Omni", "为什么同一份音频编码结果要发往两个地方？", "音频编码 Thinker talker_ar code2wav",
+            edge("data", 12, "encoder_out", "按输入汇合", "speech 配置中，预处理把请求直接送到两个汇合点。这个请求只有声音，没有图像，所以 Thinker 等预处理和音频编码器，收齐完整特征后理解问题。", "如果把图像编码器也列为必等来源，这个请求就会等一条根本不会产生的消息。", "sJoin sProject sPlan sStart"),
+            edge("data", 13, "音频长度", "另送位置线索", "project_encoder_to_talker_ar 为语音分支保留 audio_feature_lengths 等位置元数据。Talker 还要合并预处理输入，实际发音条件由 Thinker 的流补上。", "Talker 要对齐多模态位置，无需再次拿整份编码器输出。减少一份大张量搬运，代价是要协调两处到达条件。", "sProject sTalk"),
+            edge("data", 23, "首块隐藏行", "词号和位置同行", "在 PromptHiddenRequest 分支，首块 data 携带提示隐藏行，metadata 带 token_id 与 prompt_hidden_positions。后续发单个词号张量，decode 同时收到文本流。", "语义信息可以增量到达。把每一块都当成隐藏矩阵会误估带宽，还会误读首个词号的位置。", "sStream"),
+            edge("state", 33, "可用文本块", "启动前再检查", "普通 speech 配置通常等 5 个可用文本块，speech-colocated 为 1。上游已经结束时提前检查，太短的回复可以标记 NO_SPEECH。", "预攒文本能降低刚起跑就缺词的风险。阈值越高，短句越需要结束信号来解除等待。这里数的是文本块。", "sReady sStart sPlan"),
+            edge("data", 34, "码本流", "解码器等声学帧", "普通投递的数据可以是空字典或 NO_SPEECH，真正的码本走 stream_to。标准配置前 10 行逐行发，后续可合并。声码器按自己的解码窗收帧。", "把请求身份和大批量数据拆开，声码器能提前接收流。查不到音频时要核对流的行数和尾标记，不能只看普通包。", "sTalk sEnvelope sRows sWindow"))),
+    "vllm-runtime-5layer": figure("02 · vLLM-Omni 的编排器管什么",
+        scene("config", "配置解析", "同一个模型换机器，哪些关系必须保持？", "模型图 部署文件 Resolver StageRuntime",
+            edge("control", 13, "输入与出口", "先确定依赖", "PipelineConfig 给出 input_sources、输出类型和阶段间转换函数。Thinker 既能产出文字，也是 Talker 的上游。", "阶段编号表达逻辑依赖。把它当作卡号会误判文本出口和代码运行的位置。", "vPlan"),
+            edge("control", 23, "平台覆盖", "再决定放置", "DeployConfig 提供设备、连接器及平台覆盖。以 CUDA 为例，默认文件中的 ramp 会被置空，首窗切回 4 帧。", "同一语义图可以在不同设备上运行。只读 YAML 顶层会推导出另一套分块节奏。", "profile vResolve"),
+            edge("state", 34, "阶段配置", "准备启动副本", "StageRuntime 读取解析结果。本地 LLM 路径在初始化计划中调用 build_vllm_config，再把配置写入 ReplicaInitPlan。", "启动前就要知道每个副本用哪些设备和参数。一份逻辑阶段描述可以展开成多份副本计划。", "vResolve vInit")),
+        scene("orch", "请求预热", "没有首块时，调度器怎样把执行机会留给别的请求？", "Orchestrator StagePool Thinker Talker",
+            edge("control", 12, "submit_initial", "先投入口", "入口池获得原始请求。若最终阶段在入口之后且开启 async_chunk，编排器接着预提交下游。", "只要文字时不必给语音分支建立等待状态。预提交也不用等整段文本生成完。", "vStart vOutput"),
+            edge("control", 24, "占位请求", "下游知道等谁", "下游池用同一 ID 提交长度占位与上游来源。调度协调器为缺块的请求登记 OmniChunkRecvHandle，标记 WAITING_FOR_CHUNK。", "让出当前调度机会，避免用占位 token 做前向。请求已存在和输入已就绪是两个条件。", "vWarm vWait"),
+            edge("data", 34, "首块与增量", "真实输入到达", "Thinker 的异步转换函数先组织首块，之后投递增量。收块条件成立时等待中的请求才有机会进入批次。", "数据面已逐块传递，若编排器再按整包路径转发，就可能给同一个下游重复投递。", "vPrefill vDecode vWait vSkip")),
+        scene("engines", "分支完成", "假如结束顺序是 0、2、1，谁保管最后一个结果？", "Thinker Code2Wav Talker 编排器",
+            edge("data", 14, "0 · 文本结果", "文本先结束", "文字已经可见。final_output_stage_ids 里还有音频出口 2，普通双输出请求仍活跃。", "只看单个 finished 标志会在文本结束时截断语音。纯文本请求的出口集合只有 0。", "vPlan vOutput vEnd"),
+            edge("state", 24, "2 · 音频结束", "出口已齐", "此例中 Talker 的统计消息迟到。编排器把最后一个输出保存在 pending_final_output，等已提交阶段全部结束。", "音频的最后一块和阶段的最后一条统计消息可能走不同路径。这个等待不要求压住前面已经可发的流块。", "vEnd"),
+            edge("state", 34, "1 · 终态统计", "提交阶段已齐", "阶段 1 的终态补齐后，编排器可以发出暂存的最终结果。若统计先到，就不需要这个等待分支。", "最终响应需要带回正确的用量和结束原因。图中顺序是用来检验异步收尾的一个例子。", "vEnd vDrain"))),
+    "vllm-pool-ar2dit-kv": figure("03 · 谁持有请求状态，谁可以释放它",
+        scene("pool", "副本绑定", "同一请求的下一块能换一张空闲卡执行吗？", "请求 StagePool 输出处理器 副本",
+            edge("control", 12, "请求与会话号", "先找已有状态", "本地 select_replica_id 先查会话持有者及已有绑定。新请求还可尝试父请求亲和，再在存活且可用的副本中选择。", "状态在原副本里。负载低只能说明候选副本有余力，不能说明它拥有这段历史。", "vRoute"),
+            edge("state", 23, "登记输出", "选好副本再登记", "LLM 提交路径核对已有绑定，再让输出处理器认识这个请求。", "先登记再投递，即使后端很快回包，消费端也能按请求号找到对应状态。", "vPin"),
+            edge("control", 24, "提交或回滚", "提交可能失败", "LLM 发送异常时先尝试中止，成功才清理登记和绑定。若中止也失败，保留状态供清理重试。", "单条请求回滚和整个副本故障有不同的清理范围。共享权重组的某个进程可能仍是别人的依赖。", "vPin pool")),
+        scene("ar2dit", "分页 KV", "Hunyuan 的原生路径为什么要检查两次？", "调度器 Connector 页管理器",
+            edge("control", 12, "匹配长度", "先查源端", "原生路径逐项询问 get_num_new_matched_tokens。有一项仍为 None，就把请求延后。旧式整包与原生分页不能混开。", "提前占住稀缺的目标页去等源端，会挤压其他已就绪的请求。GLM-Image 的离散先验没有这套页协议。", "native kvMode prior vReserve"),
+            edge("state", 13, "reserve_request", "预留后再查", "目标页预留成功后复查可调度条件。若此时不合适，释放本次预留。", "这时连接器还拿不到目标地址，撤销是安全的。预留成功不代表传输已完成。", "vReserve"),
+            edge("control", 12, "commit_kv_load", "登记目标页", "注册加载后，连接器可能持有写入权。不能证明可回滚的异常需要保留页，直到工作进程停止。", "旧请求的迟到写入会污染复用同一页的新请求。结束阶段也要核对连接器能否立即释放。", "vReserve vRelease")),
+        scene("session", "会话取消", "新一轮已开始，为什么还要保留旧请求号？", "会话控制 EngineSession 输出校验 播放端",
+            edge("control", 12, "取消与新轮次", "校验会话身份", "prepare_cancel_fence 检查 session_id，要求下一轮 epoch 前进。通过后推进可接受的轮次。", "只按会话号识别数据，上一轮迟到的块就有机会混入下一轮。", "vFence"),
+            edge("state", 21, "旧请求 ID", "还要回收资源", "切换到新轮次时，旧轮的资源记录仍可按旧标识查出，供后续清理。", "立即丢掉旧轮记录会丢失清理线索。新输出的可见性和旧资源的生命周期各有边界。", "vFence"),
+            edge("data", 34, "通过校验的块", "处理在途输出", "输出侧分别校验模型事件和终止事件。用户听过多少，还需要播放进度等证据。", "取消能阻止继续发送，无法撤回已播放的声音。下一轮是否校准历史取决于后端和模式。", "vEmit vDuplex vAck"))),
+    "sglang-request": figure("09 · 从一次 Chat 请求到两路输出",
+        scene("admit", "准入与绑定", "流式输出开了，为什么仍然只有文本？", "Chat Coordinator 副本路由 预处理",
+            edge("control", 12, "输出模态", "先声明要音频", "Chat 入口缺省 modalities 时会使用文本。示例显式传 text、audio，speech 路径才把 decode 与 code2wav 都列入终点集合。", "stream 决定结果交付节奏，modalities 决定生成哪些内容。只开流式不会自动开启语音。", "sChat sJoin"),
+            edge("state", 23, "进程副本", "检查容量与路由", "Coordinator 执行准入。若进程有多个副本，按逻辑进程选定索引，同进程的阶段共用选择。没有复制时可以没有绑定表。", "如果每个流块都轮询一次，同一请求的首块和增量可能落到不同进程，后一个进程拿不到前文。", "sRoute sReplicas"),
+            edge("control", 24, "SubmitMessage", "向入口投递", "原始输入放在 StagePayload 中。提交消息还携带 generation 和可选的 replica_bindings，入口是 preprocessing。", "复用请求号时，代次帮助识别迟到消息。后续阶段间的数据可以直接路由，无需全部经协调器中转。", "sSubmit sGeneration")),
+        scene("join", "分支汇合", "编码结果先到了，要等哪几条边？", "预处理 音频编码 Thinker talker_ar",
+            edge("data", 12, "声学特征", "输入只有音频", "预处理向 audio_encoder 投入特征，同时向 Thinker 和 talker_ar 交付提示与轻量元信息。此请求跳过图像编码。", "两处汇合都只等本次活跃来源。编码结果先到可以暂存，等预处理确定来源集合再合并。", "sJoin sMerge"),
+            edge("data", 23, "audio_embeds", "理解需要完整值", "Thinker 得到包括音频嵌入的编码结果。普通 speech 直接在本阶段汇合，不经过独立的 mm_aggregate。", "模型要把音频内容填回对应的提示位置。光知道这段声音占多少位置，推不出它说了什么。", "sProject sPlan"),
+            edge("data", 24, "长度元数据", "发音侧要对齐", "同一编码结果走另一条投影，给 talker_ar 保留 audio_feature_lengths 等字段。", "长度用于位置对齐，实际语义还要等 Thinker。复制完整音频编码到这里会额外占用带宽。", "sProject"),
+            edge("state", 34, "预取文本块", "决定能否起跑", "汇合完成后仍要检查可用的语义块。普通 speech 满 5 块可启动，共置配置为 1。若 stream_done 先来，直接检查短句。", "已结束的短句等不到第 5 块。提前检查能让它收尾，必要时以 NO_SPEECH 通过。", "sReady sPlan sStart")),
+        scene("return", "流式返回", "为什么普通结果里找不到码本张量？", "talker_ar code2wav decode Coordinator",
+            edge("data", 12, "码本行", "先沿流发帧", "Talker 把码本发往流，另把反馈行留给下一步。前 10 行逐次发送，后续可合并。普通结果 data 可以只是空字典。", "若等待整个请求完成再给码本，首包也要等到整段语音完成。分开发送允许声码器边收边做。", "sRows sEnvelope sTalk"),
+            edge("data", 24, "音频流", "凑窗或到流尾", "默认窗口 10 帧。流结束时先排出剩余波形，再提交完成结果。Coordinator 允许客户端逐块读取。", "末尾不足一窗仍是有效声音。只处理满窗会吞掉最后几个音节。", "sWindow sTail sYield"),
+            edge("state", 34, "文本完成", "假定文字先结束", "decode 结束只满足一个终点。请求音频时，Coordinator 仍需保留这个请求的流状态。", "文本可以在音频前后结束。固定以某一个阶段作为全局结束信号，会让结果依赖运行时先后顺序。", "sJoin sDone"),
+            edge("state", 24, "音频完成", "成功出口收齐", "在这个例子里，code2wav 发回最后一条 CompleteMessage，两个终点都齐了，协调器才能完成请求。", "完整性靠终点集合判断。慢消费者引发的积压驱逐是另一条异常路径。", "sDone backlog"))),
+    "qwen3-omni-6stack": figure("04 · 同一流水线上的三类等待",
+        scene("graph", "减少重复发射", "哪些工作每一帧都要重做？", "主机 Talker 预测器 Code2Wav",
+            edge("control", 12, "重放计算图", "重复相似的步", "一次生成要反复调度小算子。图捕获把可复用的执行序列交给 GPU 重放。Thinker 和 Talker 的外层分别处理。", "减少主机逐个发起操作的开销，但捕获只适用于兼容的输入形状和控制路径。", "sweep"),
+            edge("data", 23, "首码与隐藏态", "同一帧再补码", "Instruct 的主干先预测一组，帧内预测器再补 15 组。复盘中内层用编译优化，避免和外层重复捕图。", "每帧都要走这段内循环。把它单独放进另一个进程会在高频路径中增加往返等待。", "mtp qconfig sweep"),
+            edge("data", 24, "完整码本帧", "波形按窗口生成", "声码器处理不同长度的码本窗，有独立的解码图。三卡 Seed-TTS EN、并发 64 时，整套图优化让吞吐从 2.16 变为 8.60 req/s。", "这组数字包含多个阶段的变化。要单独归因给声码器，还要保持其他阶段不变做消融。", "sweep")),
+        scene("async", "分块与回传", "为什么首包变快，整段生成反而可能变慢？", "Thinker Talker Code2Wav 主机",
+            edge("data", 12, "增量语义", "长文本还没写完", "分块后，Thinker 可以让 Talker 使用已经到达的前缀，后面的词继续生成。", "提前起跑缩短首次等待，也引入了中途缺词的可能。要看每段等待时长，不能只看首次发包。", "sweep vPrefill"),
+            edge("data", 23, "首窗 4 帧", "不等整段语音", "同一并发 64 的相邻实验中，分块让首包从 2790 ms 降至 655 ms，RTF 却从 0.59 升到 0.63。", "首窗变小后，解码与传输被调用得更频繁。首包指标看不到后面的重复成本。", "sweep"),
+            edge("state", 24, "异步回传", "减少步间空隙", "复盘图 5 的局部追踪中，步间空隙从约 2.8 ms 降至 41 µs。另一组并发 64 的扫频中，首包 631 ms，RTF 0.47。", "重叠主机处理与下一步计算有机会减少空转。局部时间差不能直接乘以所有步数当作端到端节省。", "sweep")),
+        scene("scale", "副本与瓶颈", "为什么给 Talker 翻倍，吞吐只增加约 3.5%？", "入口 Thinker 语音副本池 客户端",
+            edge("control", 12, "1 份理解模型", "固定工作负载", "Seed-TTS EN、三卡、并发 64 的对照里，上游 Thinker 保持一份。分块和异步输出已开启。", "要评估新增副本，起点应选扩容前的 11.3 req/s。最初 2.16 req/s 的配置还少了其他优化。", "sweep"),
+            edge("data", 23, "各 2 个副本", "下游分别扩容", "Talker 和 Code2Wav 各使用两份副本。吞吐从 11.3 到 11.7 req/s。每个请求仍需由上游持续送入语义。", "若上游已经供不满，新增语音副本会空等。判断瓶颈是否转移还要看队列和设备时间线。", "sweep replicas"),
+            edge("data", 34, "首包 632 ms", "检查用户端结果", "首包从 631 到 632 ms，吞吐相对最初批处理累计约 5.42 倍。长上下文单请求的 21.28 到 7.37 秒来自另一个实验。", "容量优化不保证单个请求更早返回。每组比较都要保留各自的并发、样本和计时起点。", "sweep"))),
+}

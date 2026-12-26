@@ -72,6 +72,7 @@
   }
 
   function leaveCurrentView() {
+    $$("#markdown-body [data-arch-mounted]").forEach(host => host._archRO?.disconnect());
     if (typeof disposeActiveLab === "function") {
       try {
         disposeActiveLab();
@@ -182,6 +183,7 @@
       actorLineColor: "#3a4a60",
       signalColor: "#9fb3cc",
       signalTextColor: "#e6edf3",
+      sequenceNumberColor: "#101827",
       labelBoxBkgColor: "#1b2636",
       labelBoxBorderColor: "#3d5a80",
       labelTextColor: "#e6edf3",
@@ -227,6 +229,7 @@
       actorTextColor: "#1b2430",
       actorLineColor: "#c4cfdd",
       signalColor: "#526071",
+      sequenceNumberColor: "#ffffff",
       signalTextColor: "#1b2430",
       labelBoxBkgColor: "#f2f6fc",
       labelBoxBorderColor: "#9eb4cf",
@@ -980,7 +983,21 @@
           const { svg } = await mermaid.render(renderId, item.src);
           if (seq !== renderSeq) return;
           el.innerHTML = svg;
-          el.dataset.svg = svg;
+          // Mermaid derives the sequence number by inverting the line colour.
+          // Pin an accessible foreground, including for the standalone SVG.
+          const dark = document.documentElement.dataset.theme === "dark";
+          el.querySelectorAll(".sequenceNumber").forEach(n => {
+            n.style.fill = dark ? "#0d1117" : "#ffffff";
+          });
+          // Keep lifelines from showing through message labels and export the
+          // same SVG seen in the chapter when opening the lightbox.
+          el.querySelectorAll("text.messageText, text.loopText, text.sectionTitle").forEach(n => {
+            n.style.paintOrder = "stroke";
+            n.style.stroke = dark ? "#131922" : "#ffffff";
+            n.style.strokeWidth = "4px";
+            n.style.strokeLinejoin = "round";
+          });
+          el.dataset.svg = el.querySelector("svg").outerHTML;
           el.dataset.rendered = "1";
           fitMermaid(el);
         } catch (err) {
@@ -1332,18 +1349,13 @@
     $("#right-rail").style.visibility = "visible";
     renderSystemMinimap(ch);
 
-    const ev = ch.evidence || { A: 0, B: 0, C: 0, D: 0, U: 0 };
     const isRead = readSet.has(cid);
     const ghChapterUrl = `${REPO_URL}/blob/main/textbook/${encodeURIComponent(ch.filename)}`;
     $("#chapter-meta").innerHTML = `
       <span class="meta-part">${escapeHtml(DATA.version)} · ${escapeHtml(ch.partTitle)}</span>
-      <span class="meta-pill">${ch.lines} 行 · ${ch.kb} KB</span>
-      <span class="meta-pill">蓝图/图: ${(ch.archCount || 0) + (ch.mermaidCount || 0)}</span>
-      ${ch.widgetCount ? `<span class="meta-pill">微模型: ${ch.widgetCount}</span>` : ""}
-      <span class="meta-pill">A:${ev.A} B:${ev.B} C:${ev.C} D:${ev.D} U:${ev.U}</span>
       <button type="button" id="btn-sources" class="mark-read-btn" aria-haspopup="dialog">论文与源码 ↗</button>
       <span class="meta-actions">
-        <a class="meta-gh-link" href="${escapeHtml(ghChapterUrl)}" target="_blank" rel="noopener noreferrer">GitHub 主线原文 ↗</a>
+        <a class="meta-gh-link" href="${escapeHtml(ghChapterUrl)}" target="_blank" rel="noopener noreferrer">章节原文 ↗</a>
         <button type="button" id="btn-mark-read" class="mark-read-btn${isRead ? " is-read" : ""}">${isRead ? "已读 ✓" : "标记本章已读"}</button>
       </span>
     `;
