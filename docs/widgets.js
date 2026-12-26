@@ -120,6 +120,7 @@
         gap: 10px 16px;
         min-width: 0;
       }
+      .ow-pill:disabled { opacity: 0.55; cursor: not-allowed; }
       .ow-ctrl-row {
         display: flex;
         flex-wrap: wrap;
@@ -538,6 +539,108 @@
     </div>`;
   }
 
+  // Both the chapter widgets and the full-screen labs use these gates. The
+  // helper tests only the documented conditions represented by their controls.
+  function citations(...keys) {
+    const refs = window.OMNI_BOOK_DATA?.references;
+    return keys.map(key => {
+      const ref = refs?.[key];
+      if (!ref?.url?.startsWith("https://")) return "";
+      return `<a href="${esc(ref.url)}" title="${esc(ref.scope)}" target="_blank" rel="noopener noreferrer" style="color:var(--ev-b);text-decoration:underline;text-underline-offset:2px">${esc(ref.title)} ↗</a>`;
+    }).filter(Boolean).join(" · ");
+  }
+
+  function chunkBudget(requests) {
+    const C = gcdList(requests.map(it => it.tok));
+    const N = requests.reduce((sum, it) => sum + (it.images ?? 1) * (it.tok / C), 0);
+    const minimum = Math.max(...requests.map(it => it.minTokens ?? 256));
+    const maximum = Math.min(...requests.map(it => it.maxChunks ?? 128));
+    return { C, N, minimum, maximum, fits: C >= minimum && N <= maximum };
+  }
+
+  function mixEvidence() {
+    return `<b>独立实验 [B]</b>　四图混分单步 H200 −13.7%，910B1 −5.8%。另一次 12 请求追踪中，普通步级批处理与 MixFusion 的中位准入等待为 14.33 s 与 0.63 s。16 图 PSNR 中位 30.11 dB 仅反映像素一致性。这里模拟 FIFO 混批，论文还研究缓存和 SLO 调度。 ${citations("mixGate", "mixBlog", "mixPaper")}`;
+  }
+
+  // BF16, Q=[1, local sequence, H, 128], strict Ulysses. The explicit
+  // head split selects the separate H=56 demonstration from Appendix Q6.
+  function overlapPlan({ hw, seq, u, r, a = 1, chunks }) {
+    const explicit = chunks === "split";
+    const heads = explicit ? 56 : 24;
+    const npu = hw !== "cuda";
+    const local = seq / (u * r * a);
+    const headMiB = local * 128 * 2 / 1048576;
+    const peer = u > 1 ? headMiB * heads / u : 0;
+    const ring = r > 1 ? headMiB * heads * 2 : 0;
+    const sizes = explicit ? [2, 10, 2] : Array(chunks).fill(heads / (u * chunks));
+    const payloads = sizes.map(k => k * headMiB);
+    let reason = "";
+    if (u === 1) reason = r > 1 ? "纯 Ring，无 Ulysses A2A" : "未启用 Ulysses";
+    else if (r !== 1 || a !== 1) reason = "组合并行，跳过严格 Ulysses 分块演示";
+    else if (explicit && (!npu || heads !== 14 * u)) reason = "[2,10,2] 需要 NPU 且 H/U = 14";
+    else if (!explicit && chunks === 1) reason = "单块基线，不演示多块重叠";
+    else if (!explicit && heads % (u * chunks) !== 0) reason = "头数不能被 U × 块数整除";
+    else if (!explicit && npu && payloads[0] < 3) reason = "单 peer 单块 < 3 MiB，跳过分块重叠";
+    return { local, heads, npu, explicit, peer, ring, sizes, payloads, reason };
+  }
+
+  function overlapExplanation(st, plan) {
+    const { explicit, heads, local, npu, reason, payloads } = plan;
+    const info = st.u > 1 && st.r === 1 && (st.a ?? 1) === 1 && (explicit || heads % (st.u * st.chunks) === 0)
+      ? explicit
+        ? "显式头数按 H/U 校验，不套用均分的 3 MiB 门槛。"
+        : `每个 peer 均分后每块 Q 为 ${payloads[0].toFixed(2)} MiB。${npu ? "NPU 用该值检查 3 MiB 门槛。" : "CUDA 示例假定启用 Copy Engine。"}`
+      : "";
+    const a5 = st.hw === "ascendA5" && st.u > 1 && st.r === 1 && (st.a ?? 1) === 1 ? " A5 显式 mode=3 与分块组合会被配置拒绝。可选 mode=2，未指定时允许使用默认组。" : "";
+    return `<b>${esc(reason || "满足示例分块条件，仍需运行校验")}</b>　每卡 ${local} tokens，H=${heads}，D=128，BF16。${info}${a5} 图示仅比较载荷和依赖，掩盖率需实测。 ${citations("overlap", ...(a5 ? ["hccl"] : []), "report")}`;
+  }
+
+  function overlapTimeline(st, plan) {
+    const { sizes, npu, reason, payloads } = plan;
+    const ring = st.r > 1;
+    const pieces = ring ? Array(st.r).fill(0) : reason ? [0] : sizes;
+    const width = 615 / (pieces.length + 0.6);
+    const bars = pieces.map((size, i) => {
+      const x = 90 + width * i;
+      const compute = ring ? `Attn + LSE ${i}` : reason ? "Attention" : `Attn · ${size} H`;
+      const exchange = ring ? `KV ${i + 1}` : reason ? (st.u > 1 ? "标准交换" : "本地计算") : `Q · ${payloads[i].toFixed(2)} MiB`;
+      return `<rect x="${x + width * 0.48}" y="32" width="${width - 6}" height="26" rx="5" fill="var(--ev-a-bg)" stroke="var(--ev-a)"/>
+        <text x="${x + width * 0.98 - 3}" y="49" text-anchor="middle">${compute}</text>${ring && i === st.r-1 ? "" :
+        `<rect x="${x}" y="72" width="${width - 6}" height="26" rx="5" fill="var(--ev-d-bg)" stroke="var(--ev-d)"/>
+        <text x="${x + width * 0.5 - 3}" y="89" text-anchor="middle">${exchange}</text>`}`;
+    }).join("");
+    const title = ring ? (st.u === 1 ? "纯 Ring" : "USP · 仅展示 Ring 阶段") : reason || (npu ? "NPU Event 去，Work.wait() 回" : "Copy Engine · 计算流与拷贝流");
+    return `<svg class="ow-svg" viewBox="0 0 740 114" role="img" aria-label="SP 分块顺序示意" font-size="12" fill="var(--text)">
+      <text x="14" y="19" font-weight="600">${esc(title)} · 非等时示意</text><text x="14" y="49">Compute</text>
+      <text x="14" y="89">${ring ? "Ring" : reason ? "Input" : npu ? "HCCL" : "DMA"}</text>${bars}</svg>`;
+  }
+
+  // Illustrative decimal GB, not checkpoint sizes. Only MossTTSLocal is
+  // eligible among these presets. Its mutable embedding stays private.
+  const replicaModels = {
+    qwen3_omni: { name: "Qwen3-Omni 30B-A3B", w: 66.6, graph: 3.4, kvMB: 220, multiStage: true },
+    qwen3_tts: { name: "Qwen3-TTS 1.7B", w: 3.8, graph: 1.8, kvMB: 36 },
+    cosyvoice3: { name: "CosyVoice3 0.5B", w: 1.7, graph: 1.2, kvMB: 24 },
+    fish_s2: { name: "Fish Audio S2 Pro", w: 11, graph: 2.6, kvMB: 85 },
+    qwen_image: { name: "Qwen-Image (DiT)", w: 42, graph: 4.5, kvMB: 512 },
+    moss: { name: "MOSS TTS Local", w: 4, privateW: 0.2, graph: 1.8, kvMB: 36, canShare: true },
+  };
+
+  function replicaBudget(p, r, concurrent, share, fraction = 0) {
+    const saved = p.canShare && share ? (p.w - p.privateW) * (r - 1) : 0;
+    const weights = p.w * r - saved;
+    const privateGB = p.kvMB * concurrent / 1000 + p.graph * r;
+    const offload = saved > 0 ? 0 : weights * fraction;
+    return { saved, weights: weights - offload, privateGB, offload, total: weights - offload + privateGB };
+  }
+
+  function sharingNote(p, r, cuda) {
+    if (!cuda) return "该设备无 CUDA MPS 或 CUDA IPC。此处只展示假设的显存账本，不代表已支持该部署。";
+    if (!p.canShare) return "此预设不在权重共享白名单。每个副本单独计权重。MPS 可改变执行并发，不直接节省权重显存。";
+    if (r < 2) return "至少两个同卡副本才能演示共享。";
+    return "MOSS 示例假设单引擎、TP=PP=1、固定 max_total_tokens，每副本保留可写嵌入 0.2 GB。白名单通过只说明架构合格。";
+  }
+
   const REGISTRY = {};
 
   // =========================================================================
@@ -557,26 +660,26 @@
           <div class="ow-ctrl-group">
             <span class="ow-lbl">编解码方向</span>
             <div class="ow-pills" data-group="dir">
-              <button type="button" class="ow-pill active" data-val="out">输出 Codec · RVQ 24 kHz (1920:1)</button>
+              <button type="button" class="ow-pill active" data-val="out">输出 Codec · 24 kHz</button>
               <button type="button" class="ow-pill" data-val="in">输入编码 · AuT 16 kHz (1280:1)</button>
             </div>
           </div>
         </div>
         <div class="ow-ctrl-grid">
           <label class="ow-slider"><span>音频时长</span><input type="range" min="2" max="30" step="1" value="5" data-in="dur"/><output data-out="dur"></output></label>
-          <label class="ow-slider"><span>Codec 帧率</span><input type="range" min="12.5" max="50" step="12.5" value="12.5" data-in="fps"/><output data-out="fps"></output></label>
-          <label class="ow-slider" data-rvq-wrap><span>RVQ 深度</span><input type="range" min="4" max="16" step="2" value="10" data-in="rvq"/><output data-out="rvq"></output></label>
+          <label class="ow-slider"><span>Codec 帧率</span><input type="range" min="12.5" max="75" step="12.5" value="12.5" data-in="fps"/><output data-out="fps"></output></label>
+          <label class="ow-slider" data-rvq-wrap><span>RVQ 深度</span><input type="range" min="4" max="16" step="2" value="16" data-in="rvq"/><output data-out="rvq"></output></label>
         </div>
         <div class="ow-canvas-box" data-bricks></div>
         <div class="ow-bars" data-bars></div>
         <div class="ow-readout" data-readout aria-live="polite"></div>
       `;
 
-      const state = { dir: "out", dur: 5, fps: 12.5, rvq: 10 };
+      const state = { dir: "out", dur: 5, fps: 12.5, rvq: 16 };
       const RVQ_PRESETS = [
-        { q: 8, label: "Qwen3-Omni · 8L", tag: "1 语义 + 7 残差" },
-        { q: 10, label: "Fish S2 Pro · 10L", tag: "1 语义 + 9 残差" },
-        { q: 16, label: "16-RVQ 全残差", tag: "1 语义 + 15 残差" },
+        { q: 8, label: "假设 · 8 组", tag: "1 首组 + 7 残差" },
+        { q: 10, label: "Fish · 10 组", tag: "1 首组 + 9 残差" },
+        { q: 16, label: "Qwen3-Omni · 16 组", tag: "1 首组 + 15 残差" },
       ];
 
       function renderBrickRow(q, label, tag, isActive) {
@@ -594,6 +697,10 @@
 
       function draw() {
         const isOut = state.dir === "out";
+        const rate = body.querySelector('[data-in="fps"]');
+        rate.disabled = !isOut;
+        if (!isOut) rate.value = state.fps = 12.5;
+        body.querySelector('[data-in="rvq"]').disabled = !isOut;
         const srHz = isOut ? 24000 : 16000;
         const samples = Math.round(srHz * state.dur);
         const compRatio = Math.round(srHz / state.fps);
@@ -623,7 +730,7 @@
             <div class="mh-legend" style="margin-bottom:8px">
               <span><i class="mh-part-0"></i>L0 语义主干（Slow AR / Talker）</span>
               <span><i class="mh-part-2"></i>L1..L${state.rvq - 1} 声学残差（Fast AR / MTP 帧内串行）</span>
-              <span style="margin-left:auto;font-family:var(--font-mono);font-size:11px">每帧 1 格 = 1 层码本（点行切换）</span>
+              <span style="margin-left:auto;font-family:var(--font-mono);font-size:11px">每帧 1 格 = 1 组码本（点行切换）</span>
             </div>
             <div class="mh-bars" data-preset-rows>${rowsHtml}</div>
           `;
@@ -632,13 +739,13 @@
           const tokMax = Math.max(frames, refTextTok, 1);
           barsEl.innerHTML =
             renderBar("Slow AR Paged KV", `${frames} 帧 (O(T))`, (frames / kvMax) * 100, "var(--ev-b)") +
-            renderBar("Fast AR Static KV", `恒长 ${fastStaticLen} (零增长)`, (fastStaticLen / kvMax) * 100, "var(--ev-a)") +
-            renderBar("音频帧 vs 等长文本", `${frames} vs ~${refTextTok} tok (${frameVsText.toFixed(1)}×)`, (frames / tokMax) * 100, "var(--ev-d)");
+            renderBar("Fast AR Static KV", `示例 ${fastStaticLen} 个位置`, (fastStaticLen / kvMax) * 100, "var(--ev-a)") +
+            renderBar("文本假设 3.5 tok/s", `${frames} vs ~${refTextTok} tok (${frameVsText.toFixed(1)}×)`, (frames / tokMax) * 100, "var(--ev-d)");
 
           readEl.innerHTML =
-            `输出 <code>24 kHz / ${state.fps} Hz</code> 压缩比 <b>${compRatio}:1</b>（${msPerFrame.toFixed(0)} ms/帧，${state.dur} s = ${samples.toLocaleString("en-US")} 点 → <b>${frames} 帧 × ${state.rvq} 码本 = ${totalCodes.toLocaleString("en-US")}</b> 离散码）。` +
+            `输出 <code>24 kHz / ${state.fps} Hz</code> 时间下采样比 <b>${compRatio}:1</b>（${msPerFrame.toFixed(0)} ms/帧，${state.dur} s = ${samples.toLocaleString("en-US")} 点 → <b>${frames} 帧 × ${state.rvq} 码本 = ${totalCodes.toLocaleString("en-US")}</b> 离散码）。` +
             `<b>Qwen3-Omni</b> 视频实测音频输出均值 <b>545.4</b> 为文本 <b>150.9</b> 的 <b>3.6×</b> <span class="ow-tag b">[B]</span>；` +
-            `Slow AR 须维护随句长增长的 <b>Paged KV (${frames})</b>，而 Fast AR / MTP 仅需每帧复位的恒长 <b>Static KV (${fastStaticLen})</b>。`;
+            `Slow AR 须维护随句长增长的 <b>Paged KV (${frames})</b>，图中 Fast AR / MTP 缓冲则按每帧 Q+1 个位置估计 [D]。`;
         } else {
           const melPerOut = Math.max(1, Math.round(100 / state.fps)); // 100 Hz Mel -> fps
           let melBricks = "";
@@ -664,13 +771,14 @@
           barsEl.innerHTML =
             renderBar("Mel 频谱帧 (10 ms)", `${melFrames} 帧`, 100, "var(--ev-d)") +
             renderBar("AuT 8× Conv 后帧", `${frames} 帧 (${compRatio}:1)`, (frames / Math.max(melFrames, 1)) * 100, "var(--ev-b)") +
-            renderBar("等长文本参考 Token", `~${refTextTok} tok`, (refTextTok / Math.max(melFrames, 1)) * 100, "var(--ev-a)");
+            renderBar("估算文本 3.5 tok/s", `~${refTextTok} tok`, (refTextTok / Math.max(melFrames, 1)) * 100, "var(--ev-a)");
 
           readEl.innerHTML =
-            `输入编码器 <b>AuT (650M, 32L)</b> 将音频重采样至 <code>16 kHz</code>（${state.dur} s = <b>${samples.toLocaleString("en-US")}</b> 采样点），经 128 维 Mel（25 ms 窗 / 10 ms 步）与 8× Conv2D 压为 <b>${frames} 帧 ${state.fps} Hz</b> 连续特征，时间压缩比 <b>${compRatio}:1</b> <span class="ow-tag b">[B]</span>（区分于输出端 24 kHz EnCodec 的 1920:1）。`;
+            `输入编码器 <b>AuT (650M, 32L)</b> 将音频重采样至 <code>16 kHz</code>（${state.dur} s = <b>${samples.toLocaleString("en-US")}</b> 采样点），经 128 维 Mel（25 ms 窗 / 10 ms 步）与 8× Conv2D 压为 <b>${frames} 帧 ${state.fps} Hz</b> 连续特征，时间下采样比 <b>${compRatio}:1</b> <span class="ow-tag b">[B]</span>（区分于Qwen3-Omni 输出端的 1920 点/帧）。`;
         }
       }
 
+      body.insertAdjacentHTML("beforeend", `<div class="ow-readout">Qwen3-Omni Instruct 输出为 12.5 Hz、16 组码本（首组 + 15 组残差，预测器 5 层）。经典 EnCodec 24 kHz 输出 75 Hz，即每帧 320 点。帧率与码本深度可独立假设，时间下采样倍数不等于比特压缩率。 ${citations("qconfig", "model", "encodec", "ratio")}</div>`);
       body.querySelector('[data-group="dir"]').addEventListener("click", (e) => {
         const btn = e.target.closest("[data-val]");
         if (!btn) return;
@@ -712,33 +820,33 @@
       const STAGES = [
         {
           name: "① Batch",
-          metrics: { 1: { qps: 0.29, ttfp: 3456, rtf: 0.82 }, 16: { qps: 0.55, ttfp: 6377, rtf: 0.93 }, 32: { qps: 1.09, ttfp: 5824, rtf: 0.99 }, 64: { qps: 2.16, ttfp: 5884, rtf: 1.15 } },
+          metrics: window.OMNI_BOOK_DATA.qwenSweep[0],
           status: "同步阶段屏障 + Eager 发射税",
           summary: "三阶段串行等待全量完结再交接，<code>c=64</code> 下 RTF 1.15 慢于实时。",
         },
         {
           name: "② +Graph",
-          metrics: { 1: { qps: 1.34, ttfp: 745, rtf: 0.19 }, 16: { qps: 2.74, ttfp: 1624, rtf: 0.27 }, 32: { qps: 5.72, ttfp: 1932, rtf: 0.38 }, 64: { qps: 8.60, ttfp: 2790, rtf: 0.59 } },
-          status: "差异化 CUDA Graph（吞吐 +299%）",
-          summary: "外层 <code>CUDAGraphWrapper</code> + 5L MTP <code>torch.compile(epilogue_fusion=False)</code> + Code2Wav 形状桶，RTF 首次快于实时。",
+          metrics: window.OMNI_BOOK_DATA.qwenSweep[1],
+          status: "差异化 CUDA Graph（C=64 时约 4×）",
+          summary: "外层 <code>CUDAGraphWrapper</code> + 5L MTP <code>torch.compile(epilogue_fusion=False)</code> + Code2Wav 形状桶，C=64 时 RTF 首次低于 1。",
         },
         {
           name: "③ +AsyncChunk",
-          metrics: { 1: { qps: 1.67, ttfp: 129, rtf: 0.16 }, 16: { qps: 3.01, ttfp: 315, rtf: 0.29 }, 32: { qps: 5.69, ttfp: 425, rtf: 0.39 }, 64: { qps: 9.30, ttfp: 655, rtf: 0.63 } },
+          metrics: window.OMNI_BOOK_DATA.qwenSweep[2],
           status: "首块 4 帧流水线 · 步间气泡 ~2.8 ms",
-          summary: "<code>_prewarm_async_chunk_stages</code> 占位 + 首块 4 帧（<code>c=64</code> TTFP 骤降 <b>77%</b>），但同步构包在 Talker 步间留下 <b>2.8 ms</b> 气泡致 RTF 反弹至 0.63。",
+          summary: "<code>_prewarm_async_chunk_stages</code> 占位 + 首块 4 帧（<code>c=64</code> TTFP 骤降 <b>77%</b>），但同步构包在 Talker 步间留下 <b>2.8 ms</b> 气泡，同一配置的 RTF 为 0.63。",
         },
         {
           name: "④ +AsyncOut",
-          metrics: { 1: { qps: 1.91, ttfp: 121, rtf: 0.14 }, 16: { qps: 3.49, ttfp: 279, rtf: 0.23 }, 32: { qps: 6.55, ttfp: 433, rtf: 0.31 }, 64: { qps: 11.3, ttfp: 631, rtf: 0.47 } },
+          metrics: window.OMNI_BOOK_DATA.qwenSweep[3],
           status: "OmniAsyncOutput · 气泡 2.8 ms → 41 µs (~68×)",
           summary: "环形槽异步 D2H 消除步间空洞，<code>c=1</code> TTFP 达 <b>121 ms (-96.5%)</b>，<code>c=64</code> 吞吐跃升 <b>+21.5%</b>、RTF 降至 <b>0.47 (-25.4%)</b>。",
         },
         {
           name: "⑤ +2×Rep",
-          metrics: { 1: { qps: 1.90, ttfp: 129, rtf: 0.13 }, 16: { qps: 3.60, ttfp: 280, rtf: 0.23 }, 32: { qps: 6.77, ttfp: 409, rtf: 0.31 }, 64: { qps: 11.7, ttfp: 632, rtf: 0.47 } },
+          metrics: window.OMNI_BOOK_DATA.qwenSweep[4],
           status: "GPU 0 Thinker · GPU 1/2 双副本 Talker/Code2Wav",
-          summary: "<code>c=64</code> 相对 Batch 达 <b>5.42×</b>、TTFP 降 <b>89.3%</b>；注意 Table 7 警示：<code>3×H100 C=32</code> 长定长负载下瓶颈会回迁单卡 Thinker（RTF 0.630→0.732）。",
+          summary: "<code>c=64</code> 相对 Batch 达 <b>5.42×</b>、TTFP 降 <b>89.3%</b>；末步相对 L4 约 +3.5%。Table 7 另测：<code>3×H100 C=32</code> 定长负载提示上游准入或交接可能受限（RTF 0.630→0.732）。",
         },
         {
           name: "⑥ +HotPath",
@@ -879,9 +987,9 @@
           const qpsGain = (m.qps / base.qps).toFixed(2);
           const ttfpDrop = ((1 - m.ttfp / base.ttfp) * 100).toFixed(1);
           readEl.innerHTML =
-            `<b>Qwen3-Omni (${esc(st.name)} · c=${state.conc})</b> <span class="ow-tag b">[B]</span>：吞吐 <b>${m.qps} req/s</b>（相对 Batch <b>${qpsGain}×</b>），TTFP <b>${m.ttfp} ms</b>${state.stage > 0 ? `（降 ${ttfpDrop}%）` : ""}，RTF <b>${m.rtf.toFixed(2)}</b>。${st.summary}`;
+            `<b>Qwen3-Omni (${esc(st.name)} · c=${state.conc})</b> <span class="ow-tag b">[B]</span>：吞吐 <b>${m.qps} req/s</b>（相对 Batch <b>${qpsGain}×</b>），TTFP <b>${m.ttfp} ms</b>${state.stage > 0 ? `（降 ${ttfpDrop}%）` : ""}，RTF <b>${m.rtf.toFixed(2)}</b>。${st.summary} 曲线为示意，客户端并发不等于每步实际批量。 ${citations("sweep", "report")}`;
         } else {
-          readEl.innerHTML = `<b>Qwen3-Omni (${esc(st.name)})</b> <span class="ow-tag b">[B]</span>：${st.summary}`;
+          readEl.innerHTML = `<b>Qwen3-Omni (${esc(st.name)})</b> <span class="ow-tag b">[B]</span>　${st.summary} ${citations("sweep")}`;
         }
       }
 
@@ -1115,7 +1223,7 @@
 
         body.querySelector("[data-readout]").innerHTML =
           `<b>RequestScheduler</b> 严守 <code>RequestBatchSamplingParamsKey</code>（须同 <code>num_inference_steps</code> 且遇首个不兼容即停扫 FIFO）：<code>R1(20)</code> 独跑，<code>R2(30)</code> 在队头阻塞 <code>R3(20)</code>，平均等待 <b>${avgReqWait.toFixed(1)} ticks</b>（总跨度 <b>${sim.reqSpan}</b>）；` +
-          `<b>StepScheduler</b> 在步边界动态插入并独立退休，平均等待降至 <b>${avgStepWait.toFixed(1)} ticks</b>、总跨度缩减 <b>${savePct}%</b>（H100 512² 实测 <b>1.98×</b>，显存仅增 <b>+5 MiB</b> <span class="ow-tag b">[B]</span>；当前暂不兼容 Diffusion Cache 与 <code>mp</code> 异步 D2H）。`;
+          `<b>StepScheduler</b> 在步边界动态插入并独立退休，平均等待降至 <b>${avgStepWait.toFixed(1)} ticks</b>、总跨度缩减 <b>${savePct}%</b>（另一组 H100 512² 步级实验，C=1→8 吞吐 <b>1.98×</b>，显存增加 <b>+5 MiB</b> <span class="ow-tag b">[B]</span>；当前暂不兼容 Diffusion Cache 与 <code>mp</code> 异步 D2H）。当前 Tick 为教学模拟 [D]。 ${citations("step", "perf")}`;
       }
 
       body.querySelectorAll("[data-group]").forEach((grp) => {
@@ -1189,7 +1297,7 @@
         { id: "1024x768", label: "1024×768", tok: 3072, color: "var(--ev-a)" },
         { id: "768x1024", label: "768×1024", tok: 3072, color: "var(--ev-c)" },
         { id: "1024", label: "1024²", tok: 4096, color: "var(--ev-b)" },
-        { id: "1328", label: "1328² (6889 素数陷阱)", tok: 6889, color: "var(--danger)", trap: true },
+        { id: "1328", label: "1328² (6889 互质示例)", tok: 6889, color: "var(--danger)", trap: true },
         { id: "1536", label: "1536²", tok: 9216, color: "var(--ev-b)" },
       ];
 
@@ -1226,10 +1334,8 @@
         const items = RES.filter((r) => selected.has(r.id));
         if (!items.some((it) => it.id === focusResId)) focusResId = items[0].id;
         const toks = items.map((r) => r.tok);
-        const C = gcdList(toks);
+        const { C, N, fits } = chunkBudget(items);
         const totalTok = toks.reduce((a, b) => a + b, 0);
-        const N = Math.round(totalTok / C);
-        const fits = C >= 256 && N <= 128;
         const maxTok = Math.max(...toks);
         const paddedTotal = maxTok * items.length;
         const padTok = Math.max(0, paddedTotal - totalTok);
@@ -1249,7 +1355,7 @@
             .join("") +
             (padTok > 0 ? `<div class="w-byte-seg static pad" style="flex:${padTok} 1 0"><b>+${padTok.toLocaleString("en-US")}</b><span>补零浪费</span></div>` : "");
           tilesEl.innerHTML = `<div class="ow-gate-banner">
-            <strong>REJECT · fits_chunk_budget 质数门控拦截（Fail-Closed）</strong><br/>
+            <strong>REJECT · fits_chunk_budget 预算拦截（Fail-Closed）</strong><br/>
             <code>gcd(${toks.join(", ")}) = ${C}</code>（&lt; 256）导致切块碎片化为 <b>${N.toLocaleString("en-US")} chunks</b>（&gt; 128）。移除互质尺寸（如 <code>1328² = 83×83 = 6889</code>）即可单调安全恢复大块。
           </div>
           <div class="w-byte-row" style="margin-top:9px">
@@ -1291,7 +1397,7 @@
           } else if (backend === "ascend") {
             if (allSame && pr11865) {
               routeTitle = "Ascend 910B1 · PR #11865 同图长直连快路径（零 gather/scatter）";
-              routeSub = `同图长 ${toks[0]} tok 直连（4×768² 实测 2050.5→1608.9 ms, -21.5%）`;
+              routeSub = `同图长 ${toks[0]} tok 直连，实际收益需按当前尺寸测量`;
             } else {
               const bStr = Array.from(buckets.entries()).map(([l, c]) => `${l}桶×${c}`).join(" + ");
               routeTitle = "Ascend 910B1 · 图像长度分桶 + 文本 Key Mask";
@@ -1322,13 +1428,13 @@
 
         body.querySelector("[data-bars]").innerHTML =
           renderBar("Pad-to-Max 补零基线", `${paddedTotal.toLocaleString("en-US")} tok`, 100, "var(--text-dim)") +
-          renderBar("MixFusion 实际计算", `${totalTok.toLocaleString("en-US")} tok`, (totalTok / Math.max(paddedTotal, 1)) * 100, fits ? "var(--ev-a)" : "var(--danger)");
+          renderBar("未补零 token 数", `${totalTok.toLocaleString("en-US")} tok`, (totalTok / Math.max(paddedTotal, 1)) * 100, fits ? "var(--ev-a)" : "var(--danger)");
 
         const readEl = body.querySelector("[data-readout]");
         readEl.classList.toggle("is-warn", !fits);
         readEl.innerHTML = fits
-          ? `当前 ${items.length} 图批 <code>[${N}, ${C}, D]</code> 相对补零省去 <b>${savedPct.toFixed(1)}%</b> 算力（避免 <b>+${wastePct.toFixed(1)}%</b> 额外无效计算）。实测锚点 <span class="ow-tag b">[B]</span>：H200 混合 4 图（<code>11 chunks</code>）单步 <b>793.1→684.4 ms (-13.7%)</b>、中位等待 <b>14.33→0.63 s</b>、PSNR <b>30.11 dB</b>；Ascend 910B1 混分 <b>-5.8%</b>。`
-          : `<b>门控拒绝说明：</b><code>1328 / 16 = 83</code> 为素数（<code>83² = 6889</code>），与 1024/3072/4096 互质令 GCD 跌至 1、碎片化为 <b>${N.toLocaleString("en-US")}</b> 块；MixFusion 采取 fail-closed 拒入并让该请求独立成批。`;
+          ? `当前 ${items.length} 图批 <code>[${N}, ${C}, D]</code> 相对补零省去 <b>${savedPct.toFixed(1)}%</b> 图像 token 位置（原先相对有效长度多 <b>+${wastePct.toFixed(1)}%</b>）。${mixEvidence()}`
+          : `本次不能混批。联合门槛取各请求最小行长的最大值、最大块数的最小值。${citations("mixGate", "mixSetup")}`;
       }
 
       body.querySelector('[data-group="res"]').addEventListener("click", (e) => {
@@ -1413,7 +1519,8 @@
             <div class="ow-pills" data-group="chunks">
               <button type="button" class="ow-pill mono" data-val="1">1 块</button>
               <button type="button" class="ow-pill mono" data-val="2">2 块</button>
-              <button type="button" class="ow-pill mono active" data-val="3">3 块 [2,10,2]</button>
+              <button type="button" class="ow-pill mono active" data-val="3">均分 3 块</button>
+              <button type="button" class="ow-pill mono" data-val="split">[2,10,2] · 56 头</button>
               <button type="button" class="ow-pill mono" data-val="4">4 块</button>
             </div>
           </div>
@@ -1426,115 +1533,23 @@
         <div class="ow-readout" data-readout aria-live="polite"></div>
       `;
 
-      const state = { hw: "cuda", u: 4, r: 1, seq: 16384, dim: 3072, chunks: 3 };
+      const state = { hw: "cuda", u: 4, r: 1, seq: 16384, chunks: 3 };
 
       function draw() {
-        const spSize = state.u * state.r;
-        const localSeq = Math.round(state.seq / spSize);
-        const isAscend = state.hw !== "cuda";
-        const pureRing = state.u === 1 && state.r > 1;
-        const singleCard = state.u === 1 && state.r === 1;
-
-        // Audit-facts P1-7: ZERO Ulysses A2A when U=1!
-        const ulyssesPerPeerMiB = state.u > 1 ? (localSeq * (state.dim / state.u) * 2) / 1048576 : 0;
-        const ulyssesChunkMiB = state.u > 1 ? ulyssesPerPeerMiB / state.chunks : 0;
-        const ringKvMiB = state.r > 1 ? (2 * localSeq * state.dim * 2) / 1048576 : 0;
-
-        const skipOverlap = isAscend && state.u > 1 && state.chunks > 1 && ulyssesPerPeerMiB < 3.0;
-        const hcclTaxMs = isAscend && state.u > 1 ? state.chunks * 0.2 : 0;
-
+        const plan = overlapPlan(state);
+        const { peer, ring, reason, explicit, payloads } = plan;
         body.querySelector('[data-out="seq"]').value = `${state.seq.toLocaleString("en-US")} tok`;
-
-        // Proportional overlap / payload bars
-        const barsEl = body.querySelector("[data-bars]");
-        if (singleCard) {
-          barsEl.innerHTML =
-            renderBar("单卡计算 (sp=1)", `${localSeq.toLocaleString("en-US")} tok · 无跨卡通信`, 100, "var(--ev-b)");
-        } else if (pureRing) {
-          const hiddenPct = Math.round(((state.r - 1) / state.r) * 88);
-          barsEl.innerHTML =
-            renderBar("Ulysses A2A 载荷", "0 MiB（纯 Ring 无 A2A）", 2, "var(--text-dim)") +
-            renderBar("Ring P2P K/V 载荷", `${ringKvMiB.toFixed(1)} MiB / 轮 (BF16 K+V)`, Math.min(100, (ringKvMiB / 256) * 100), "var(--ev-b)") +
-            renderBar("Ring 通信掩盖比例", `~${hiddenPct}% (${isAscend ? "HCCL P2P" : "RING_CE DMA"})`, hiddenPct, "var(--ev-a)");
-        } else {
-          const guardPct = Math.min(100, (ulyssesPerPeerMiB / 12) * 100);
-          const overlapPct = skipOverlap ? 12 : state.chunks === 1 ? 15 : Math.min(92, Math.round((1 - 1 / (state.chunks + 0.6)) * 100));
-          barsEl.innerHTML =
-            renderBar("单 Peer A2A 载荷", `${ulyssesPerPeerMiB.toFixed(2)} MiB (块 ${ulyssesChunkMiB.toFixed(2)} MiB)`, guardPct, skipOverlap ? "var(--danger)" : "var(--ev-b)") +
-            (state.r > 1 ? renderBar("外层 Ring K/V", `${ringKvMiB.toFixed(1)} MiB / 轮`, Math.min(100, (ringKvMiB / 256) * 100), "var(--ev-c)") : "") +
-            renderBar("计算-通信重叠掩盖", skipOverlap ? "触发 <3 MiB 跳过重叠" : `~${overlapPct}% 掩盖`, overlapPct, skipOverlap ? "var(--danger)" : "var(--ev-a)");
-        }
-
-        // Calm 2-lane overlap SVG
-        const W = 740, H = 128;
-        let svg = "";
-        if (singleCard) {
-          svg += `<text x="14" y="24" font-size="10.8" font-weight="650" fill="var(--text-muted)" style="font-family:var(--font-sans)">单卡模式 (U=1, R=1)：无 Ulysses All-to-All，无 Ring K/V 轮转</text>`;
-          svg += `<rect x="96" y="42" width="616" height="30" rx="5" fill="var(--ev-b-bg)" stroke="var(--ev-b)" stroke-width="1.2"/>`;
-          svg += `<text x="404" y="61" font-size="10.2" font-weight="650" fill="var(--ev-b)" text-anchor="middle" style="font-family:var(--font-mono)">Full Self-Attention (${state.seq.toLocaleString("en-US")} tok)</text>`;
-        } else if (pureRing) {
-          svg += `<text x="14" y="22" font-size="10.6" font-weight="650" fill="var(--ev-b)" style="font-family:var(--font-sans)">Pure Ring Attention (U=1, R=${state.r}) · 零 Ulysses A2A · ${isAscend ? "HCCL Ring P2P" : "VLLM_OMNI_RING_CE_TRANSPORT=1 NVLink DMA 双缓冲"}</text>`;
-          svg += `<text x="14" y="57" font-size="10" fill="var(--text-muted)" style="font-family:var(--font-mono)">Attn+LSE</text>`;
-          svg += `<text x="14" y="96" font-size="10" fill="var(--text-muted)" style="font-family:var(--font-mono)">Ring P2P</text>`;
-          const segW = Math.floor(590 / state.r);
-          for (let i = 0; i < state.r; i++) {
-            const x = 94 + i * (segW + 6);
-            svg += `<rect x="${x}" y="40" width="${segW}" height="24" rx="4" fill="var(--ev-a-bg)" stroke="var(--ev-a)" stroke-width="1.15"/>`;
-            svg += `<text x="${x + segW / 2}" y="56" font-size="9.5" font-weight="650" fill="var(--ev-a)" text-anchor="middle" style="font-family:var(--font-mono)">Block ${i} + FP32 LSE</text>`;
-            if (i < state.r - 1) {
-              svg += `<rect x="${x + 12}" y="79" width="${segW}" height="22" rx="4" fill="var(--ev-b-bg)" stroke="var(--ev-b)" stroke-width="1.1"/>`;
-              svg += `<text x="${x + 12 + segW / 2}" y="94" font-size="9.2" font-weight="650" fill="var(--ev-b)" text-anchor="middle" style="font-family:var(--font-mono)">K/V ${ringKvMiB.toFixed(1)} MiB</text>`;
-            }
-          }
-          svg += `<text x="94" y="120" font-size="9.8" fill="var(--text-muted)" style="font-family:var(--font-mono)">每步一边算当前块 Attention + FP32 LSE 归并，一边异步收发下一环 K/V</text>`;
-        } else if (!isAscend) {
-          svg += `<text x="14" y="22" font-size="10.6" font-weight="650" fill="var(--ev-a)" style="font-family:var(--font-sans)">CUDA CEOverlapUlysses (U=${state.u}${state.r > 1 ? ` × R=${state.r}` : ""}) · 零 SM Copy-Engine DMA + cuStreamWriteValue32</text>`;
-          svg += `<text x="14" y="57" font-size="10" fill="var(--text-muted)" style="font-family:var(--font-mono)">Compute</text>`;
-          svg += `<text x="14" y="96" font-size="10" fill="var(--text-muted)" style="font-family:var(--font-mono)">CopyEng</text>`;
-          const segW = Math.floor(560 / state.chunks);
-          for (let i = 0; i < state.chunks; i++) {
-            const x = 94 + i * (segW + 8);
-            svg += `<rect x="${x}" y="79" width="${segW - 4}" height="22" rx="4" fill="var(--ev-d-bg)" stroke="var(--ev-d)" stroke-width="1.1"/>`;
-            svg += `<text x="${x + (segW - 4) / 2}" y="94" font-size="9.2" font-weight="650" fill="var(--ev-d)" text-anchor="middle" style="font-family:var(--font-mono)">DMA C${i} (${ulyssesChunkMiB.toFixed(2)}M)</text>`;
-            svg += `<rect x="${x + 22}" y="40" width="${segW - 4}" height="24" rx="4" fill="var(--ev-a-bg)" stroke="var(--ev-a)" stroke-width="1.15"/>`;
-            svg += `<text x="${x + 22 + (segW - 4) / 2}" y="56" font-size="9.2" font-weight="650" fill="var(--ev-a)" text-anchor="middle" style="font-family:var(--font-mono)">Attn C${i} (100% SM)</text>`;
-          }
-          svg += `<text x="94" y="120" font-size="9.8" fill="var(--text-muted)" style="font-family:var(--font-mono)">本卡行留计算流防饿死 · 零 SM 算力抢占 · 首调 VERDICTS 位级校验</text>`;
-        } else {
-          svg += `<text x="14" y="22" font-size="10.6" font-weight="650" fill="${skipOverlap ? "var(--danger)" : "var(--ev-d)"}" style="font-family:var(--font-sans)">Ascend NPUOverlapUlysses · 非对称同步（NPU Event 去 / HCCL Work.wait() 回）</text>`;
-          svg += `<text x="14" y="57" font-size="10" fill="var(--text-muted)" style="font-family:var(--font-mono)">Compute</text>`;
-          svg += `<text x="14" y="96" font-size="10" fill="var(--text-muted)" style="font-family:var(--font-mono)">SideHCCL</text>`;
-          const weights = state.chunks === 3 ? [0.18, 0.64, 0.18] : Array(state.chunks).fill(1 / state.chunks);
-          const labels = state.chunks === 3 ? ["2H 首", "10H 主体", "2H 尾"] : weights.map((_, i) => `C${i}`);
-          let curX = 94;
-          weights.forEach((w, i) => {
-            const bw = Math.max(76, Math.floor(w * 540));
-            svg += `<rect x="${curX}" y="79" width="${bw}" height="22" rx="4" fill="${skipOverlap ? "var(--danger-bg)" : "var(--ev-d-bg)"}" stroke="${skipOverlap ? "var(--danger)" : "var(--ev-d)"}" stroke-width="1.1"/>`;
-            svg += `<text x="${curX + bw / 2}" y="94" font-size="9.2" font-weight="650" fill="${skipOverlap ? "var(--danger)" : "var(--ev-d)"}" text-anchor="middle" style="font-family:var(--font-mono)">HCCL ${labels[i]}</text>`;
-            svg += `<rect x="${curX + 18}" y="40" width="${bw}" height="24" rx="4" fill="var(--ev-c-bg)" stroke="var(--ev-c)" stroke-width="1.15"/>`;
-            svg += `<text x="${curX + 18 + bw / 2}" y="56" font-size="9.2" font-weight="650" fill="var(--ev-c)" text-anchor="middle" style="font-family:var(--font-mono)">Attn ${labels[i]}</text>`;
-            curX += bw + 10;
-          });
-          svg += `<text x="94" y="120" font-size="9.8" fill="${skipOverlap ? "var(--danger)" : "var(--text-muted)"}" style="font-family:var(--font-mono)">${skipOverlap ? `单 peer ${ulyssesPerPeerMiB.toFixed(2)} MiB < 3.0 MiB → 自动跳过分块（规避 ~${hcclTaxMs.toFixed(1)} ms HCCL 启动税）` : "3 块对应 [2,10,2] 异构头分块加速首尾排空 · 单次 HCCL 启动税 ~0.2 ms"}</text>`;
-        }
-        body.querySelector("[data-viz]").innerHTML = `<svg class="ow-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="SP 通信计算重叠图">${svg}</svg>`;
-
+        const chunksLabel = explicit ? payloads.map(n => n.toFixed(2)).join(" / ") : payloads[0].toFixed(2);
+        body.querySelector("[data-bars]").innerHTML =
+          renderBar("单 peer Q 载荷", `${peer.toFixed(2)} MiB`, peer / 64 * 100, "var(--ev-b)") +
+          (ring ? renderBar("每轮 K/V", `${ring.toFixed(2)} MiB`, ring / 256 * 100, "var(--ev-c)") : "") +
+          (state.u > 1 && state.r === 1 && (!reason || reason.includes("MiB")) ?
+            renderBar("每块 Q 载荷", `${chunksLabel} MiB`, Math.max(...payloads) / Math.max(peer, 1) * 100,
+              reason ? "var(--danger)" : "var(--ev-a)") : "");
+        body.querySelector("[data-viz]").innerHTML = overlapTimeline(state, plan);
         const readEl = body.querySelector("[data-readout]");
-        const warn = skipOverlap || (state.hw === "ascendA5" && state.u > 1);
-        readEl.classList.toggle("is-warn", warn);
-        if (state.hw === "ascendA5" && state.u > 1) {
-          readEl.innerHTML =
-            `<b>Ascend A5 互斥红线</b> <span class="ow-tag b">[B]</span>：A5 上 <code>hccl_expansion_mode=3</code> (AIV) 与侧流 Ulysses 重叠互斥，须切至 <code>hccl_expansion_mode=2</code> (AICPU)；当前 <code>sp_size=${spSize}</code>、单 peer 载荷 <b>${ulyssesPerPeerMiB.toFixed(2)} MiB</b>${skipOverlap ? "（且触发 &lt;3 MiB 跳过守卫）" : ""}。`;
-        } else if (pureRing) {
-          readEl.innerHTML =
-            `<b>Pure Ring 模式 (U=1, R=${state.r})</b>：<b>无 Ulysses All-to-All</b>，仅沿环轮转 <b>${ringKvMiB.toFixed(1)} MiB</b> BF16 K/V 块并做 FP32 LSE 归并；CUDA 可启 <code>VLLM_OMNI_RING_CE_TRANSPORT=1</code> 走 NVLink 双缓冲 DMA（参考：4×H100 1536² <code>Ulysses2+CFG2</code> 提速 <b>2.87× / +Cache-DiT 4.54×</b> 省 <b>~10.4 GiB (10,617 MiB)</b>；2×H100 Wan2.2 <code>USP2+HSDP</code> <b>1.45×</b> <span class="ow-tag b">[B]</span>）。`;
-        } else if (skipOverlap) {
-          readEl.innerHTML =
-            `<b>触发 Ascend 3 MiB 跳过守卫</b> <span class="ow-tag b">[B]</span>：单 peer 单张量仅 <b>${ulyssesPerPeerMiB.toFixed(2)} MiB (&lt; 3.0 MiB)</b>，切分 ${state.chunks} 块引入的 ~${hcclTaxMs.toFixed(1)} ms HCCL 固定启动税将吞噬重叠收益，系统自动回退非分块传输。`;
-        } else {
-          readEl.innerHTML =
-            `<code>sp_size=${spSize}</code>（每卡 ${localSeq.toLocaleString("en-US")} tok）下${state.u > 1 ? `单 peer A2A 载荷 <b>${ulyssesPerPeerMiB.toFixed(2)} MiB</b>（单块 <b>${ulyssesChunkMiB.toFixed(2)} MiB</b>）` : "无跨卡 SP 通信"}。基准锚点 <span class="ow-tag b">[B]</span>：4×H100 Qwen-Image 1536² <code>Ulysses2+CFG2</code> 提速 <b>2.87×</b>（省 <b>~10.4 GiB / 10,617 MiB</b>，+Cache-DiT <b>4.54×</b>）；2×H100 Wan2.2 <code>USP2+HSDP</code> 提速 <b>1.45×</b>。`;
-        }
+        readEl.classList.toggle("is-warn", !!reason && state.u > 1);
+        readEl.innerHTML = overlapExplanation(state, plan);
       }
 
       body.querySelectorAll("[data-group]").forEach((grp) => {
@@ -1542,7 +1557,7 @@
         grp.addEventListener("click", (e) => {
           const btn = e.target.closest("[data-val]");
           if (!btn) return;
-          state[key] = key === "hw" ? btn.dataset.val : Number(btn.dataset.val);
+          state[key] = key === "hw" || btn.dataset.val === "split" ? btn.dataset.val : Number(btn.dataset.val);
           grp.querySelectorAll(".ow-pill").forEach((b) => b.classList.toggle("active", b === btn));
           draw();
         });
@@ -1563,119 +1578,46 @@
   // =========================================================================
   REGISTRY["spg-mps-planner"] = {
     mount(root) {
-      root.innerHTML = cardShell(
-        "微模型 06",
-        "SPG 同卡多副本（CUDA MPS + IPC 权重共享）显存与吞吐估算",
-        "1×H200 (141 GB) · 实测锚点 [B] vs 估算 [D]"
-      );
+      root.innerHTML = cardShell("微模型 06", "SPG 同卡副本的显存预算", "H200 · 141 GB · C=32 · 假设值 [D]");
       const body = root.querySelector(".ow-body");
-
-      const MODELS = {
-        qwen3tts: {
-          name: "Qwen3-TTS 1.7B",
-          bound: "Host-dispatch-bound",
-          weightsGB: 3.6,
-          kvGraphGB: 4.8,
-          baseBusy: 27,
-          busyVerified: true,
-          scaleCurve: [1.0, 1.38, 1.60, 1.66],
-          verifiedR: 3,
-          note: "SGLang-Omni 实测 <code>c=16</code> 仅 <b>27% GPU-busy</b>（155 kernels/step），1×H200 3 副本 MPS+IPC 流式吞吐达 <b>1.60×</b> <span class=\"ow-tag b\">[B]</span>（另：vLLM-Omni Table 8 单卡融合亦以 <b>2.61×</b> 胜双卡分离 <span class=\"ow-tag b\">[B]</span>）。",
-        },
-        cosyvoice3: {
-          name: "CosyVoice3 0.5B",
-          bound: "强 Host-bound",
-          weightsGB: 1.5,
-          kvGraphGB: 3.2,
-          baseBusy: 22,
-          busyVerified: false,
-          scaleCurve: [1.0, 1.62, 2.05, 2.18],
-          verifiedR: 3,
-          note: "SGLang-Omni 实测 1×H200 3 副本 MPS+IPC 非流式吞吐（<code>c=48</code> vs 单实例 <code>c=16</code>）达 <b>2.05×</b> <span class=\"ow-tag b\">[B]</span>；单实例 GPU-busy 及 r=2/4 曲线为仿真估算 <span class=\"ow-tag d\">[D]</span>。",
-        },
-        qwen3omni: {
-          name: "Qwen3-Omni 30B",
-          bound: "异构混合",
-          weightsGB: 66.0,
-          kvGraphGB: 18.0,
-          baseBusy: 68,
-          busyVerified: false,
-          scaleCurve: [1.0, 1.24, 1.18, 1.05],
-          verifiedR: null,
-          warnShift: true,
-          note: "大参数全模态同卡多副本易触显存/SM 天花板（单实例占空比及曲线为估算 <span class=\"ow-tag d\">[D]</span>）；且 vLLM-Omni Table 7 实测仅扩 Talker/Code2Wav 在 <code>3×H100 C=32</code> 反致 RTF <b>0.630→0.732</b> <span class=\"ow-tag b\">[B]</span>。",
-        },
-        qwenimage: {
-          name: "Qwen-Image (DiT)",
-          bound: "Device-bound",
-          weightsGB: 42.0,
-          kvGraphGB: 11.5,
-          baseBusy: 91,
-          busyVerified: false,
-          scaleCurve: [1.0, 0.96, 0.88, 0.78],
-          verifiedR: null,
-          warnDevice: true,
-          note: "高算力密度 DiT 单实例已接近 SM 饱和（估算 <span class=\"ow-tag d\">[D]</span>），同卡堆叠 MPS 副本会引发显存与 SM 争抢劣化，应改用跨卡复制、Step CB 或 MixFusion。",
-        },
-      };
-
+      const state = { model: "qwen3_tts", r: 3, mps: true, share: false };
       body.innerHTML = `
         <div class="ow-ctrl-row">
           <div class="ow-pills" data-group="model">
-            ${Object.entries(MODELS).map(([k, v]) => `<button type="button" class="ow-pill${k === "qwen3tts" ? " active" : ""}" data-val="${k}">${esc(v.name)}</button>`).join("")}
+            ${Object.entries(replicaModels).map(([k, v]) => `<button type="button" class="ow-pill${k === state.model ? " active" : ""}" data-val="${k}">${esc(v.name)}</button>`).join("")}
           </div>
           <div class="ow-ctrl-group">
             <div class="ow-pills" data-group="r">
-              ${[1, 2, 3, 4].map((v) => `<button type="button" class="ow-pill mono${v === 3 ? " active" : ""}" data-val="${v}">r=${v}</button>`).join("")}
+              ${[1, 2, 3, 4].map(v => `<button type="button" class="ow-pill mono${v === 3 ? " active" : ""}" data-val="${v}">r=${v}</button>`).join("")}
             </div>
-            <button type="button" class="ow-pill active" data-toggle="mps" aria-pressed="true">MPS+IPC 权重共享：开</button>
+            <button type="button" class="ow-pill" data-toggle="mps"></button>
+            <button type="button" class="ow-pill" data-toggle="share"></button>
           </div>
         </div>
         <div class="ow-bars" data-bars></div>
         <div class="ow-readout" data-readout aria-live="polite"></div>
       `;
-
-      const state = { model: "qwen3tts", r: 3, share: true };
-
       function draw() {
-        const m = MODELS[state.model];
-        const capGB = 141;
-        const wShared = state.share ? m.weightsGB : m.weightsGB * state.r;
-        const savedGB = state.share ? m.weightsGB * (state.r - 1) : 0;
-        const privGB = m.kvGraphGB * state.r;
-        const totalGB = wShared + privGB;
-        const oom = totalGB > capGB;
-
-        const baseGain = m.scaleCurve[state.r - 1];
-        const effGain = state.r === 1 ? 1.0 : state.share ? baseGain : Math.max(0.75, 1 + (baseGain - 1) * 0.42);
-        const isAnchor = state.share && m.verifiedR === state.r;
-        const gainBadge = isAnchor ? '<span class="ow-tag b">[B] 实测锚点</span>' : '<span class="ow-tag d">[D] 工程估算</span>';
-
+        const m = replicaModels[state.model];
+        if (!m.canShare || state.r < 2) state.share = false;
+        for (const key of ["mps", "share"]) {
+          const btn = body.querySelector(`[data-toggle="${key}"]`);
+          btn.disabled = key === "share" && (!m.canShare || state.r < 2);
+          btn.classList.toggle("active", state[key]);
+          btn.setAttribute("aria-pressed", String(state[key]));
+          btn.textContent = `${key === "share" ? "IPC 共享" : "CUDA MPS"} · ${btn.disabled ? "不可用" : state[key] ? "开" : "关"}`;
+        }
+        const { weights, privateGB, saved, total } = replicaBudget(m, state.r, 32, state.share);
+        const cap = 141;
         body.querySelector("[data-bars]").innerHTML =
-          renderBar(
-            state.share ? "共享权重显存 (1×)" : `独立权重显存 (${state.r}×)`,
-            `${wShared.toFixed(1)} GB${savedGB > 0 ? ` (省 ${savedGB.toFixed(1)} GB)` : ""}`,
-            (wShared / capGB) * 100,
-            "var(--ev-b)"
-          ) +
-          renderBar(
-            `私有 KV + Graph (${state.r}×)`,
-            `${privGB.toFixed(1)} GB · 合计 ${totalGB.toFixed(1)}/${capGB} GB`,
-            (totalGB / capGB) * 100,
-            oom ? "var(--danger)" : "var(--ev-c)"
-          ) +
-          renderBar(
-            "吞吐缩放倍率",
-            `${effGain.toFixed(2)}× ${isAnchor ? "[B]" : "[D]"}`,
-            (effGain / 2.3) * 100,
-            effGain < 1 ? "var(--danger)" : "var(--ev-a)"
-          );
-
+          renderBar("常驻权重", `${weights.toFixed(1)} GB（省 ${saved.toFixed(1)} GB）`, weights / cap * 100, "var(--ev-b)") +
+          renderBar("私有 KV + Graph", `${privateGB.toFixed(1)} GB`, privateGB / cap * 100, "var(--ev-c)") +
+          renderBar("整套模型 × 副本", `${total.toFixed(1)} / ${cap} GB`, total / cap * 100, total > cap ? "var(--danger)" : "var(--ev-a)");
         const readEl = body.querySelector("[data-readout]");
-        const warn = oom || (m.warnDevice && state.r > 1) || (m.warnShift && state.r > 1);
-        readEl.classList.toggle("is-warn", warn);
-        readEl.innerHTML =
-          `<b>${esc(m.name)}（${esc(m.bound)}，r=${state.r}）</b>：总显存 <b>${totalGB.toFixed(1)} / ${capGB} GB</b>${oom ? "（<b>超出 H200 显存上限!</b>）" : ""}，吞吐 <b>${effGain.toFixed(2)}×</b> ${gainBadge}，单实例 GPU-busy ${m.baseBusy}% ${m.busyVerified ? '<span class="ow-tag b">[B]</span>' : '<span class="ow-tag d">[D]</span>'}（启用 <code>--weight-share</code> 须满足 <code>tp=pp=1</code> 且固定 <code>max_total_tokens</code>）。${m.note}`;
+        readEl.classList.toggle("is-warn", total > cap);
+        readEl.innerHTML = `<b>${esc(m.name)} · ${state.r} 副本</b>　${sharingNote(m, state.r, true)}
+          每副本权重 ${m.w} GB、图 ${m.graph} GB，每请求 KV ${m.kvMB} MB。${state.mps ? "MPS 允许上下文并发。" : "MPS 已关闭。"}
+          ${total > cap ? "超出示例容量。" : ""} 吞吐需单独测量。${citations("weights", "mps", "spg")}`;
       }
 
       body.querySelectorAll("[data-group]").forEach((grp) => {
@@ -1688,14 +1630,11 @@
           draw();
         });
       });
-      body.querySelector('[data-toggle="mps"]').addEventListener("click", (e) => {
-        state.share = !state.share;
-        const btn = e.currentTarget;
-        btn.classList.toggle("active", state.share);
-        btn.setAttribute("aria-pressed", String(state.share));
-        btn.textContent = `MPS+IPC 权重共享：${state.share ? "开" : "关"}`;
+      body.querySelectorAll("[data-toggle]").forEach(btn => btn.addEventListener("click", () => {
+        const key = btn.dataset.toggle;
+        state[key] = !state[key];
         draw();
-      });
+      }));
       draw();
     },
   };
@@ -1728,7 +1667,8 @@
               <button type="button" class="ow-pill" data-val="cross_node">跨机 RDMA</button>
             </div>
           </div>
-          <button type="button" class="ow-pill is-warn" data-fault="1" aria-pressed="false">模拟发送取消 / ACK 超时</button>
+          <button type="button" class="ow-pill is-warn" data-fault="1" aria-pressed="false">模拟发送取消</button>
+          <button type="button" class="ow-pill is-warn" data-timeout aria-pressed="false">模拟 ACK 超时</button>
         </div>
         <div class="ow-ctrl-row">
           <div class="ow-ctrl-group">
@@ -1741,13 +1681,17 @@
           </div>
           <label class="ow-slider" style="flex:1 1 210px"><span>大小</span><input type="range" min="0" max="${SIZE_STEPS.length - 1}" step="1" value="4" data-in="sizeIdx"/><output data-out="size"></output></label>
         </div>
+        <div class="ow-ctrl-row" data-kv-options style="display:none">
+          <label><input type="checkbox" data-match-tp checked/> 两端 TP 相同</label>
+          <label><input type="checkbox" data-registered checked/> 源页池已注册</label>
+        </div>
         <div class="ow-tier-strip" data-strip></div>
         <div class="ow-canvas-box" data-slots></div>
         <div class="ow-cmp-rows" data-cmp></div>
         <div class="ow-readout" data-readout aria-live="polite"></div>
       `;
 
-      const state = { place: "same_node_p2p", payload: "tensor", sizeIdx: 4, fault: false };
+      const state = { place: "same_node_p2p", payload: "tensor", sizeIdx: 4, fault: false, timeout: false };
       const manualStranded = new Set();
 
       const TIERS = [
@@ -1759,6 +1703,19 @@
 
       function routeSGLang() {
         const kib = SIZE_STEPS[state.sizeIdx];
+        if (state.payload === "kv") {
+          const ipc = state.place === "same_node_p2p" || state.place === "same_gpu";
+          const matching = body.querySelector("[data-match-tp]").checked;
+          const registered = body.querySelector("[data-registered]").checked;
+          const message = !ipc ? "此放置没有跨进程 CUDA IPC 路径" : !matching ? "两端 TP 数量不同" : !registered ? "未注册源页池" : "";
+          return {
+            tier: null, usesPool: false, blocked: Boolean(message),
+            path: message ? "send_kv_pages · 不支持" : "CUDA IPC · 注册页传输",
+            sync: message || "TP 相同，转移页租约并保持源页存活",
+            detail: message ? `${message}。${!ipc || !matching ? "传输或 TP 校验失败会抛 NotImplementedError。" : "查找未知页池会失败。"} 不能按普通张量回退。`
+              : "假设页布局兼容且页号有效。按页池与索引发送，维持源页租约，不分配普通消息的 64 KiB 槽。",
+          };
+        }
         if (state.place === "same_proc") {
           return {
             tier: 0,
@@ -1790,9 +1747,9 @@
           return {
             tier: 2,
             usesPool: false,
-            path: "ShmRelay 单拷贝 / 终端回传 ZMQ 双帧零拷贝",
+            path: "ShmRelay 单拷贝 / 终端回传 ZMQ 双帧",
             sync: "ShmRelay unlink + DataAck",
-            detail: "Stage 间大 CPU 张量走 <code>ShmRelay</code>（<code>torch.cat(..., out=shm.buf)</code> 单拷贝直写 + <code>finally</code> 立即 unlink）；终端回传 Coordinator 大音频（<code>≥ zmq.COPY_THRESHOLD</code>）走 ZMQ 双帧 <code>copy=False</code> 零拷贝。",
+            detail: "Stage 间大 CPU 张量可走 <code>ShmRelay</code>（<code>torch.cat(..., out=shm.buf)</code> 单拷贝直写 + <code>finally</code> 立即 unlink）；终端回传 Coordinator 大音频（<code>≥ zmq.COPY_THRESHOLD</code>）走 ZMQ 双帧 <code>copy=False</code>（仅描述发送选项）。",
           };
         }
         if (state.place === "same_node_nop2p") {
@@ -1814,21 +1771,13 @@
           };
         }
         const slots = Math.max(1, Math.ceil(kib / 64));
-        if (state.payload === "kv") {
-          return {
-            tier: 1,
-            usesPool: true,
-            path: `Pooled CudaIpcRelay + transfer_kv_per_layer_mla (${slots} 槽)`,
-            sync: "Control-before-wait + DataAck",
-            detail: `同机 EPD/KV 布局兼容时经 <code>register_kv_pool</code> 直写目标分页 KV 池；辅以 <code>64 KiB × ${slots}</code> 槽分配与 <code>stranded_slots</code> 防 GPU UAF。`,
-          };
-        }
+
         return {
           tier: 1,
           usesPool: true,
           path: `Pooled CudaIpcRelay（64 KiB × ${slots} 连续槽）`,
           sync: "Control-before-wait + DataAck",
-          detail: `<code>ContiguousSlotAllocator</code> 首次适配分配 <b>${slots} × 64 KiB</b> 连续槽（单一逻辑 ACK），目标卡导入 <code>interprocess=True</code> Event；超时/取消将槽位滞留 <code>stranded_slots</code> 严防 GPU UAF。`,
+          detail: `<code>ContiguousSlotAllocator</code> 普通张量写入设备池并复制到目标张量，免主机中转。首次适配分配 <b>${slots} × 64 KiB</b> 连续槽（单一逻辑 ACK），目标卡导入 <code>interprocess=True</code> Event；超时/取消将槽位滞留 <code>stranded_slots</code> 严防 GPU UAF。`,
         };
       }
 
@@ -1836,15 +1785,15 @@
         const isCross = state.place === "cross_node";
         if (state.payload === "kv") {
           return {
-            path: isCross ? "Omni KV Transfer Mgr → Mooncake TE / NIXL (D2H2D)" : "Omni KV Transfer Mgr → SharedMemoryConnector (D2H2D)",
-            meta: "按 AR 块表抽取 Paged KV 直落目标 Diffusion Paged KV（底层仍经 Host 中转）",
+            path: "AR → DiT · 按部署选择 KV 接口",
+            meta: "原生 kv_transfer_config 需要 paged_scheduler。旧版 omni_kv_config 收发与它互斥。",
           };
         }
         return {
-          path: isCross ? "MooncakeTE / Mori / NIXL (XPU) / YuanrongTE (NPU)" : "SharedMemoryConnector (/dev/shm D2H2D)",
+          path: isCross ? "跨机示例 · Mooncake TE" : "同机示例 · SharedMemoryConnector",
           meta: isCross
-            ? "7 种 OmniConnectorBase 均走 D2H2D，原生覆盖 Intel XPU 与 Ascend NPU"
-            : "单机零配置默认 D2H→SHM→H2D（Qwen2.5-Omni 实测 5.49 / 0.53 ms [B]）",
+            ? "CPU pinned 池经主机，设备池配合相应后端和拓扑可走 GPUDirect。"
+            : "SHM 可用于主机中转。实际拷贝取决于设备、载荷与配置。",
         };
       }
 
@@ -1864,8 +1813,20 @@
         body.querySelector('[data-out="size"]').value = fmtSize(kib);
         const sg = routeSGLang();
         const vl = routeVLLM();
-
-        body.querySelector("[data-strip]").innerHTML = TIERS.map((t) => {
+        const kv = state.payload === "kv";
+        const timeoutBtn = body.querySelector("[data-timeout]");
+        timeoutBtn.disabled = body.querySelector("[data-fault]").disabled = !sg.usesPool;
+        if (!sg.usesPool) {
+          manualStranded.clear();
+          state.timeout = state.fault = false;
+          syncPills();
+        }
+        timeoutBtn.setAttribute("aria-pressed", String(state.timeout));
+        timeoutBtn.classList.toggle("active", state.timeout);
+        body.querySelector("[data-kv-options]").style.display = kv ? "" : "none";
+        body.querySelector("[data-strip]").style.display = kv ? "none" : "";
+        body.querySelector("[data-slots]").style.display = sg.usesPool ? "" : "none";
+        body.querySelector("[data-strip]").innerHTML = kv ? "" : TIERS.map((t) => {
           const active = t.id === sg.tier;
           return `<button type="button" class="ow-tier-cell ${t.cls}${active ? " selected" : ""}" data-tier="${t.id}" aria-pressed="${active}">
             <span class="ow-tier-k"><span>${t.tag}</span><span>${active ? "ACTIVE" : ""}</span></span>
@@ -1878,12 +1839,12 @@
         const needSlots = Math.max(1, Math.ceil(kib / 64));
         const visNeed = Math.min(16, needSlots);
         const stranded = new Set(manualStranded);
-        if (state.fault) {
-          for (let i = 0; i < Math.min(4, visNeed); i++) stranded.add(i);
+        if (state.fault || state.timeout) {
+          for (let i = 0; i < visNeed; i++) stranded.add(i);
         }
         // First-fit contiguous run avoiding stranded slots
         let allocStart = -1;
-        for (let s = 0; s <= 16 - visNeed; s++) {
+        for (let s = 0; !state.timeout && s <= 16 - visNeed; s++) {
           let free = true;
           for (let k = 0; k < visNeed; k++) {
             if (stranded.has(s + k)) { free = false; break; }
@@ -1899,26 +1860,25 @@
           const isStranded = stranded.has(i);
           const isActive = !isStranded && activeSet.has(i);
           const cls = isStranded ? "w-shard stranded" : isActive ? "w-shard active" : "w-shard";
-          const stText = isStranded ? "搁浅 UAF" : isActive ? "连续分配" : "空闲";
-          return `<button type="button" class="${cls}" data-slot="${i}" title="点击切换 S${i} 搁浅故障状态">
+          const stText = isStranded ? "搁浅保护" : isActive ? "连续分配" : "空闲";
+          return `<button type="button" class="${cls}" data-slot="${i}" ${state.timeout ? "disabled" : ""} title="点击切换 S${i} 搁浅故障状态">
             <span>S${i}</span>
             <span style="font-size:9.8px;opacity:0.85">${stText}</span>
           </button>`;
         }).join("");
 
-        const slotsNote = stranded.size > 0
-          ? `<span style="color:var(--danger);font-weight:650">已搁浅 ${stranded.size} 槽（严禁提前复用防 GPU UAF）</span>` +
-            (allocStart >= 0
-              ? ` · 首次适配跳过搁浅区，新分配 <code>S${allocStart}..S${allocStart + visNeed - 1}</code>`
-              : ` · 16 槽视窗无连续 ${visNeed} 空槽，自动触发背压等待`)
-          : sg.usesPool
-            ? `ContiguousSlotAllocator 首次适配 <b>${needSlots} × 64 KiB</b> 连续槽${needSlots > 16 ? "（视窗展示前 16 槽）" : ""} · 点击任意槽或上方故障键模拟 ACK 超时搁浅`
-            : `当前命中 <b>${esc(sg.path)}</b>（不消耗 64 KiB IPC 槽位；下方 16 槽视图仍可点击模拟 Pooled IPC 的 <code>stranded_slots</code> 防 UAF 机制）`;
+        const slotsNote = state.timeout
+          ? "ACK 超时，按失败回调处理。relay 标记失败，停止继续分配。"
+          : stranded.size
+            ? (allocStart >= 0
+              ? `跳过搁浅区，新分配 <code>S${allocStart}..S${allocStart + visNeed - 1}</code>。`
+              : "本窗口无法容纳新的连续区间，完整池可能还有空间。")
+            : `首次适配 ${needSlots} × 64 KiB 连续槽${needSlots > 16 ? "（仅展示前 16 槽）" : ""}。点击槽位或按钮模拟隔离。`;
 
         body.querySelector("[data-slots]").innerHTML = `
           <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;font-size:11.6px;color:var(--ow-muted)">
             <span><b style="color:var(--ow-ink)">64 KiB Pooled CudaIpcRelay 槽位窗口（16 × 64 KiB = 1 MiB 采样）</b></span>
-            <span style="font-family:var(--font-mono)">需要 ${needSlots} 槽 · 搁浅 ${stranded.size} 槽</span>
+            <span style="font-family:var(--font-mono)">需要 ${needSlots} 槽 · 窗内搁浅 ${stranded.size} 槽</span>
           </div>
           <div class="w-shard-grid" data-slot-grid>${slotCards}</div>
           <div style="margin-top:7px;font-size:11.6px;color:var(--ow-muted);line-height:1.5">${slotsNote}</div>
@@ -1936,11 +1896,13 @@
         `;
 
         const readEl = body.querySelector("[data-readout]");
-        readEl.classList.toggle("is-warn", stranded.size > 0);
+        if (!sg.usesPool) body.querySelector("[data-slots]").replaceChildren();
+        readEl.classList.toggle("is-warn", sg.blocked || stranded.size > 0);
         const strandedIds = Array.from(stranded).sort((a, b) => a - b).map((i) => `S${i}`).join(", ");
         readEl.innerHTML = stranded.size > 0
-          ? `<b>GPU UAF 隔离触发（<code>stranded_slots</code>）：</b>发送取消或 ACK 超时时，接收端异步 CUDA 流可能仍在读取 <code>${strandedIds}</code> 显存；宁可永久滞留这 <b>${stranded.size} × 64 KiB</b> 槽位也不冒险覆写，彻底杜绝跨进程静默数据损坏。`
-          : `<b>命中 Tier ${sg.tier}（${fmtSize(kib)}）：</b>${sg.detail}`;
+          ? `<b>stranded_slots</b>　接收端可能仍在读 ${strandedIds}。发送取消只隔离受影响槽位（mark_relay_failed=False），失败回调还会标记 relay 失败。重置演示不会改变实际分配器。`
+          : `<b>${kv ? "分页 KV" : "Tier " + sg.tier} · ${fmtSize(kib)}</b>　${sg.detail}`;
+        readEl.insertAdjacentHTML("beforeend", " " + citations(...(kv ? ["kvSend", "kvPages", "kvMode", "native"] : ["ipc", "ipcRead", "ipcCancel", "gpuPool"])));
       }
 
       body.querySelectorAll("[data-group]").forEach((grp) => {
@@ -1953,13 +1915,23 @@
           draw();
         });
       });
+      body.querySelector("[data-kv-options]").addEventListener("change", draw);
+      body.querySelector("[data-timeout]").addEventListener("click", () => {
+        state.timeout = !state.timeout;
+        state.fault = false;
+        manualStranded.clear();
+        syncPills();
+        draw();
+      });
       body.querySelector("[data-fault]").addEventListener("click", () => {
+        state.timeout = false;
         state.fault = !state.fault;
         if (!state.fault) manualStranded.clear();
         syncPills();
         draw();
       });
       body.querySelector("[data-slots]").addEventListener("click", (e) => {
+        if (state.timeout) return;
         const slot = e.target.closest("[data-slot]");
         if (!slot) return;
         const idx = Number(slot.dataset.slot);
@@ -2017,7 +1989,7 @@
 
       const MODES = {
         native: { name: "Native MiniCPM-o 4.5", stop: "1.61 s", resp: "2.59 s", conc: "8 会话", ground: "66.3%", overlap: "85.6%", back: "附和 96% / 背景 84%", utmos: "4.17" },
-        cascaded: { name: "Cascaded ASR→LLM→TTS", stop: "0.17 s", resp: "1.32 s", conc: "≥16 会话", ground: "87.2%", overlap: "54.2%", back: "漏读 0.4%", utmos: "4.24" },
+        cascaded: { name: "Cascaded ASR→Qwen3.8-27B→TTS", stop: "0.17 s", resp: "1.32 s", conc: "16 会话（配置准入上限）", ground: "87.2%", overlap: "54.2%", back: "漏读 0.4%", utmos: "4.24" },
         turnbased: { name: "Turn-Based Qwen3-Omni", stop: "0.25 s", resp: "1.13 s", conc: "2 会话", ground: "60.7%", overlap: "51.0%", back: "UTMOS 最高", utmos: "4.47" },
       };
 
@@ -2068,8 +2040,10 @@
 
       function draw() {
         const playedT = (state.pct / 100) * TOTAL_SEC;
-        const generatedT = Math.min(TOTAL_SEC, playedT + HEADROOM);
-        const canceledDur = Math.max(0, generatedT - playedT);
+        const sentT = Math.min(TOTAL_SEC, playedT + HEADROOM);
+        const generatedT = Math.min(TOTAL_SEC, sentT + 1.2);
+        const cascade = state.mode === "cascaded";
+        body.querySelector('[data-group="tier"]').style.display = cascade ? "" : "none";
         const bench = MODES[state.mode];
 
         body.querySelector('[data-out="pct"]').value = `${state.pct}% (${playedT.toFixed(1)} s)`;
@@ -2084,16 +2058,14 @@
 
         WORDS.forEach((w, idx) => {
           let kind = "cancelled";
-          if (state.tier === "t1") {
-            if (playedT > 0 && w.t1 <= playedT + 0.15) kind = "heard";
-            else if (w.t0 < generatedT) kind = "inflight";
+          if (!cascade || state.tier === "t1") {
+            if (w.t1 <= playedT) kind = "heard";
           } else if (state.tier === "t2") {
-            if (playedT > 0 && w.t0 + 0.25 <= playedT) kind = "heard";
-            else if (w.t0 < generatedT) kind = "inflight";
-          } else {
-            if (idx < ratioCutIdx) kind = "heard";
-            else if (w.t0 < generatedT) kind = "inflight";
+            if (w.t1 <= playedT && (playedT === TOTAL_SEC || w.t1 + 0.20 <= playedT)) kind = "heard";
+          } else if (idx < ratioCutIdx) {
+            kind = "heard";
           }
+          if (kind !== "heard" && w.t0 < sentT) kind = "inflight";
           if (kind !== "heard" && !cutInserted) {
             capsuleHtml += `<span class="eg-cut-line" data-label="cancel @ ${playedT.toFixed(1)}s" aria-hidden="true"></span>`;
             cutInserted = true;
@@ -2109,47 +2081,29 @@
 
         body.querySelector("[data-capsules]").innerHTML = `
           <div class="w-legend" style="margin-bottom:6px">
-            <span><i class="w-dot" style="background:var(--ev-a)"></i>已听提交历史 (${heardCount})</span>
-            <span><i class="w-dot" style="background:var(--ev-d)"></i>在途已推流 · 截断丢弃 (${inflightCount})</span>
-            <span><i class="w-dot" style="background:var(--text-dim)"></i>模型超前 · response_id 取消 (${cancelCount})</span>
+            <span><i class="w-dot" style="background:var(--ev-a)"></i>${cascade ? "提交候选" : "完整听到"} (${heardCount})</span>
+            <span><i class="w-dot" style="background:var(--ev-d)"></i>已开始发送、未入前缀 (${inflightCount})</span>
+            <span><i class="w-dot" style="background:var(--text-dim)"></i>尚未发送 (${cancelCount})</span>
           </div>
           <div class="eg-sentence" style="padding-top:24px">${capsuleHtml}</div>
         `;
 
-        const W = 740, H = 136;
-        const x0 = 128, xW = 588;
-        const sx = (t) => x0 + (t / TOTAL_SEC) * xW;
-        const px = sx(playedT);
-        const gx = sx(generatedT);
-        const cancelAnchor = state.pct > 72 ? "end" : "start";
-        const cancelX = state.pct > 72 ? px - 7 : px + 7;
-
-        const playedW = Math.max(0, px - x0);
-        const cancelW = Math.max(0, gx - px);
-
+        const x = t => 146 + 556 * t / TOTAL_SEC;
+        const tracks = [["生成", generatedT, "d"], ["送出", sentT, "c"], ["播放", playedT, "a"]];
         body.querySelector("[data-viz]").innerHTML = `
-          <svg class="ow-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="全双工打断双时间轴">
-            <text x="10" y="42" font-size="10.4" font-weight="650" fill="var(--text-muted)" style="font-family:var(--font-sans)">模型生成时间</text>
-            <rect x="${x0}" y="24" width="${xW}" height="26" rx="5" fill="var(--bg-panel)" stroke="var(--border)"/>
-            ${playedW > 0 ? `<rect x="${x0}" y="24" width="${playedW.toFixed(1)}" height="26" rx="5" fill="var(--ev-a-bg)" stroke="var(--ev-a)" stroke-width="1.15"/>` : ""}
-            ${cancelW > 0 ? `<rect x="${px.toFixed(1)}" y="24" width="${cancelW.toFixed(1)}" height="26" rx="3" fill="var(--ev-d-bg)" stroke="var(--ev-d)" stroke-width="1.1"/>` : ""}
-            ${playedW > 74 ? `<text x="${(x0 + playedW / 2).toFixed(1)}" y="41" font-size="9.6" font-weight="650" fill="var(--ev-a)" text-anchor="middle" style="font-family:var(--font-mono)">已听 ${playedT.toFixed(1)}s</text>` : ""}
-            ${cancelW > 56 ? `<text x="${(px + cancelW / 2).toFixed(1)}" y="41" font-size="9.4" font-weight="650" fill="var(--ev-d)" text-anchor="middle" style="font-family:var(--font-mono)">在途 ${canceledDur.toFixed(1)}s</text>` : ""}
-
-            <text x="10" y="92" font-size="10.4" font-weight="650" fill="var(--text-muted)" style="font-family:var(--font-sans)">客户端播放时间</text>
-            <rect x="${x0}" y="74" width="${xW}" height="26" rx="5" fill="var(--bg-panel)" stroke="var(--border)"/>
-            ${playedW > 0 ? `<rect x="${x0}" y="74" width="${playedW.toFixed(1)}" height="26" rx="5" fill="var(--ev-b-bg)" stroke="var(--ev-b)" stroke-width="1.15"/>` : ""}
-            ${playedW > 88 ? `<text x="${(x0 + playedW / 2).toFixed(1)}" y="91" font-size="9.6" font-weight="650" fill="var(--ev-b)" text-anchor="middle" style="font-family:var(--font-mono)">played = ${playedT.toFixed(1)}s</text>` : ""}
-
-            <line x1="${px.toFixed(1)}" y1="14" x2="${px.toFixed(1)}" y2="112" stroke="var(--danger)" stroke-width="1.8" stroke-dasharray="4 2"/>
-            <circle cx="${px.toFixed(1)}" cy="14" r="3.2" fill="var(--danger)"/>
-            <text x="${cancelX.toFixed(1)}" y="126" font-size="10" font-weight="700" fill="var(--danger)" text-anchor="${cancelAnchor}" style="font-family:var(--font-mono)">cancel(response_id) @ ${playedT.toFixed(1)}s</text>
-          </svg>
-        `;
-
+          <svg class="ow-svg" viewBox="0 0 740 154" role="img" aria-label="生成、送出、播放三条示意时间线">
+            ${tracks.map(([label, t, color], i) => `<g transform="translate(0 ${14 + 38*i})">
+              <text x="10" y="17" font-size="12" fill="var(--text)">${label} · ${t.toFixed(2)} s</text>
+              <rect x="146" width="556" height="24" rx="4" fill="var(--bg-panel)" stroke="var(--border)"/>
+              <rect x="146" width="${x(t) - 146}" height="24" rx="4" fill="var(--ev-${color}-bg)" stroke="var(--ev-${color})"/>
+            </g>`).join("")}
+            <line x1="${x(playedT)}" y1="6" x2="${x(playedT)}" y2="120" stroke="var(--danger)" stroke-dasharray="4 2"/>
+            <text x="${x(playedT)}" y="139" font-size="11" fill="var(--danger)" text-anchor="${state.pct > 72 ? "end" : "start"}">播放截断 · ${Math.round(playedT*1000)} ms</text>
+          </svg>`;
         body.querySelector("[data-readout]").innerHTML =
-          `<b>${esc(bench.name)}</b> <span class="ow-tag b">[B]</span>：停止 <b>${bench.stop}</b> · 响应 <b>${bench.resp}</b> · 1×H200 容量 <b>${bench.conc}</b> · 依据 <b>${bench.ground}</b> · 重叠 <b>${bench.overlap}</b>（${esc(bench.back)}，UTMOS ${bench.utmos}）。` +
-          `进度回报边严守 <code>drop-oldest</code> 破除有环反压死锁，广播 <code>cancel(response_id)</code> 拦截在途块（作废 <b>${canceledDur.toFixed(1)} s</b>），且牢记<b>截断文本历史 ≠ 回滚原生声学 KV</b>。`;
+          `<b>${esc(bench.name)}</b> [B]　单会话平均停止 ${bench.stop}、响应 ${bench.resp}。判分模型给出的有依据回复占比 ${bench.ground}，重叠处理恰当率 ${bench.overlap}（${esc(bench.back)}，UTMOS ${bench.utmos}）。另测单张 H200 达标 ${bench.conc}。<br>` +
+          `[D] 图示假设送出领先播放至多 1 s，还有至多 1.2 s 已生成未发送。级联的 1 s 限速约束发送时钟，不能给生成量定上限。${cascade ? "三种前缀策略用示例词边界演示，未运行对齐器或 ASR。" : "这里按播放时间显示听到的词，模型内部的历史保留策略另计。"}<br>` +
+          `对外事件 <code>conversation.item.truncate</code> 带 <code>event_id</code>、<code>item_id</code>、<code>content_index</code> 和 <code>audio_end_ms=${Math.round(playedT * 1000)}</code>。内部可用 response_id 过滤迟到块。 ${citations("truncate", "pacer", "duplex")}`;
       }
 
       body.querySelectorAll("[data-group]").forEach((grp) => {
@@ -2205,6 +2159,8 @@
   // Exported API
   // =========================================================================
   window.OMNI_WIDGETS = {
+    experiments: { citations, chunkBudget, mixEvidence, replicaModels, replicaBudget, sharingNote,
+      overlapPlan, overlapExplanation, overlapTimeline },
     ids: Object.keys(REGISTRY),
     has: (id) => Object.prototype.hasOwnProperty.call(REGISTRY, id),
     mount(el, id) {

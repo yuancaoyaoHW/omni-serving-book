@@ -1,13 +1,13 @@
 # 第 03 章：vLLM-Omni 副本池、跨 Stage 传输与 Session 控制
 
-## 1. 为什么多加一张卡反而更慢？跨 Stage 为什么不能只传文本？
+## 1. 为什么多加一张卡反而更慢？跨阶段究竟传什么？
 
-**多阶段流水线的吞吐由最窄的那块木板决定：轻型模型强行拆卡会被进程通信与 D2H2D 税吃垮，只给下游加副本会把瓶颈推回上游，而跨范式交接必须直接搬运分页 KV 块而非纯文本摘要。** `[A][B]`
+**先确认各阶段传递的数据和持有的状态，再根据吞吐、等待与显存选择部署。** 下游复制能增加服务能力，也会改变交接开销。同样是 AR 接 DiT，有的模型传离散视觉先验，有的模型转移注意力 KV。`[A][B]`
 
-**先看三组颠覆直觉的真实生产数字：**
-- **拆卡反慢**：在 H200 上跑 Qwen3-TTS，把 Talker 和 Code2Wav 拆到 2 张卡上，吞吐反比单卡融合低 **`1.20×–2.61×`**（$C=64$ 时 `234.6` vs `612.1 audio s/s`，TTFP `121.3` vs `29.1 ms`）`[B]`。
-- **扩容回迁**：在 3×H100 上给 Qwen3-Omni 只把下游 Talker/Code2Wav 翻倍到 2 副本，中并发 $C=8$ 立竿见影，但高并发长回复 $C=32$ 时单卡 Thinker 先被打满，RTF 反而从 2 卡的 `0.630` 恶化到 **`0.732`** `[B][C]`。
-- **百兆 KV 交接**：一条 `2,048` token 的 HunyuanImage-3.0 请求携带高达 **`256 MiB`** 的分页注意力 KV；若退回纯文本转述会丢光细粒度视觉语义，若硬塞进 Orchestrator 又会挤爆控制进程——必须经专用数据面直落目标 Diffusion 分页 KV 池 `[A][B][D]`。
+**两组基准和一个量级估算**
+- **融合部署**。在 [H200、Seed-TTS English 的 Qwen3-TTS 实验](https://arxiv.org/html/2610.09307v1#S5.T8) 中，单卡融合吞吐为双卡分离的 1.20–2.61 倍。Custom/default 在 C=64 时从 234.6 升至 612.1 audio s/s，首包中位数从 121.3 降至 29.1 ms。`[B]`
+- **下游复制**。Qwen3-Omni 在 H100 上把 Talker 与 Code2Wav 都扩为两个副本。C=8 的 RTF 改善，C=32 却由两卡的 0.630 升至三卡的 0.732。要解释原因，还需检查上游准入、实际批大小与跨阶段等待。`[B][D]`
+- **KV 大小**。假设每 token 的 KV 占 128 KiB，则 2,048 个 token 对应 256 MiB。该教学假设不代表 HunyuanImage 的固定规格。`[D]`
 
 先通过下方交互式架构蓝图，一屏看透本章的三大生产支柱——**`StagePool` 水平副本池、跨范式 `AR → DiT` Paged KV 与 Session / VeRL-Omni 控制延伸**：
 
@@ -20,26 +20,26 @@
 - **所属教材**：《全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni》
 - **版本与资料基线**：`arXiv:2610.09307v1`（§2.3–§2.6, §3.1–§3.3, §5.2–§5.3, Tables 6–8, Figs. 4–7）；2026-12 最新文档 `design/module/{stage_runtime,omni_connector,entrypoints}/`、`design/feature/disaggregated_inference/`；上游源码 `stage_pool.py`、`load_balancer.py`、`omni_connectors/`、`protocol/{realtime,duplex}/`。
 - **证据分级约定**：`[A]` 官方源码/配置 · `[B]` 官方论文/报告/设计文档 · `[C]` Nightly CI 基准口径 · `[D]` 严格数学/工程推导 · `[U]` 未公开/演进中/路线图特性。
-- **全栈坐标**：`L2 · vLLM-Omni 扩展面、数据面与会话控制` · 上游 [02 Stage Graph 范式](./02_vLLM-Omni演进与Stage_Graph范式.md) → **本章** → 下游 [04 Qwen3-Omni 六层优化](./04_Qwen3-Omni多阶段推理六层优化复盘.md) · [05 Diffusion Runtime 与 CB](./05_Diffusion_Runtime与Continuous_Batching.md) · [10 SGLang-Omni 四层零拷贝通信](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) · [11 Full-Duplex 运行时](./11_Full-Duplex全双工交互式运行时.md) · [12 十维架构对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)。
-- **反事实雪崩**：盲目把轻型 TTS 拆成双卡，吞吐反跌 **`1.20×–2.61×`** `[B]`；单边倍增 Talker 却卡死单卡 Thinker，$C=32$ RTF 从 `0.630` 恶化至 `0.732` `[B][C]`；省略 Epoch/Turn Fence 将在并发全双工会话中让旧轮次迟到音频污染新回复 `[B]`。
+- **全栈坐标**：`L2 · vLLM-Omni 扩展面、数据面与会话控制` · 上游 [02 Stage Graph 范式](./02_vLLM-Omni演进与Stage_Graph范式.md) → **本章** → 下游 [04 Qwen3-Omni 六层优化](./04_Qwen3-Omni多阶段推理六层优化复盘.md) · [05 Diffusion Runtime 与 CB](./05_Diffusion_Runtime与Continuous_Batching.md) · [10 SGLang-Omni 放置感知通信](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) · [11 Full-Duplex 运行时](./11_Full-Duplex全双工交互式运行时.md) · [12 十维架构对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)。
+- **阅读边界**：第 2 节把观测到的曲线和瓶颈假设分开讨论。第 3 节对照两份 HunyuanImage YAML。第 4 节解释长期会话怎样防止迟到音频污染新回复。
 
 **四大核心机制硬约束**
 
 1. **`StagePool` 隔离与路由四级序**：一个逻辑 Stage 对应唯一一个 `StagePool`，**池内各 `EngineCore` 副本间无共享集合通信世界（no shared collective world）**；TP/DP/PP/EP 均封装在单副本内；Ray 退居单副本正交启动器，跨机成员由可选 **`Omni DP Coordinator`** 维护 `[A][B]`。路由严格遵守四级优先级：
    $$\text{Session Sticky} \;\succ\; \text{Request Binding } (\texttt{\_affinity}) \;\succ\; \text{Inherited Affinity (CFG)} \;\succ\; \text{Load Balancing}$$
-2. **`OmniConnectorBase` 窄契约（`CONNECTOR-INV-001~003`）**：仅暴露 **`put` / `get` / `cleanup` / `health`** 四个语义无关原语——**只传输、不路由**；当前 7 种后端全部工作在 **D2H2D** 模式，Direct D2D（NCCL/UCX/IPC）仍在演进路线图 `[B][U]`。
-3. **跨范式 `AR → DiT` KV vs 单实例 AR–Diffusion KV**：前者由 **Omni KV Transfer Manager** 从独立 AR 阶段块表抽出 KV 经 Connector 注入目标 Diffusion 阶段的 `past_key_values`（可直落 Scheduler 托管的 **Diffusion Paged KV**，如 HunyuanImage-3.0）；后者是单模型实例内置的 runner-local vLLM block manager（如 DreamZero-DROID），两者职责严格正交 `[B]`。
+2. **`OmniConnectorBase` 传输契约**。常见操作包括 `put`、`get`、`cleanup` 和 `health`。实际数据是否经主机，取决于载荷格式与内存池。`[A]`
+3. **跨阶段和引擎内 KV**。HunyuanImage 可用旧式整包传输，或者启用原生 KV Connector 导入调度器预留的物理页，二者互斥。单实例内部的 AR–Diffusion KV 由本地块管理器维护。`[A][B]`
 4. **Session 状态显式分权**：注意力 Paged KV 留在 **Engine KV Pool**；非 KV 世界模型状态（latent rings、feature buffers）归 **Typed Session-State Layer**（字节计数 + Host Offload + `allocate/commit/view/reset/evict`），并由 **Epoch / Turn Fences** 阻断跨轮污染 `[B]`。
 
-**7 种 `OmniConnector` D2H2D 后端选型速查表 `[A][B]`**
+**[7 种 OmniConnector 后端](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/factory.py#L142-L150)选型速查表** `[A][B]`
 
 | 拓扑与硬件场景 | 推荐 Connector 实现类 | 传输底座与关键依赖 | 选型定位 |
 | :--- | :--- | :--- | :--- |
 | **单节点（默认）** | `SharedMemoryConnector` | OS `/dev/shm` + 控制面传递句柄 | 未显式配置边时的零配置默认回退 |
 | **多节点 · 对象存储风格** | `MooncakeStoreConnector` | TCP，依赖 Mooncake Master + Metadata Server | 通用跨节点对象式暂存 |
-| **多节点 · 高速 RDMA** | `MooncakeTransferEngineConnector` | 受管内存池 RDMA / TCP 直传 | **文档标注最快跨节点路径** |
+| **多节点 · 高速 RDMA** | `MooncakeTransferEngineConnector` | 受管内存池 RDMA / TCP 直传 | CPU 固定内存池或 CUDA GPUDirect 池，收益取决于 NIC 拓扑 |
 | **多节点 · Mori RDMA** | `MoriTransferEngineConnector` | Mori IOEngine RDMA 直传 | 适配 Mori 网络栈集群 |
-| **多节点 / Intel XPU** | `NixlConnector` | UCX 之上的 NIXL `READ` | **目前唯一覆盖 Intel XPU 的多节点后端** |
+| **多节点 / Intel XPU** | `NixlConnector` | UCX 之上的 NIXL `READ` | 按平台构建与传输能力选择 |
 | **多节点 · Yuanrong** | `YuanrongConnector` | Yuanrong Datasystem + `etcd` | Yuanrong 数据系统集群 |
 | **Ascend NPU P2P** | `YuanrongTransferEngineConnector` | 直连 Yuanrong TransferEngine（NPU IPv4 + `memory_pool_device: "npu"`） | 华为昇腾 NPU 跨卡/跨节点专用路径 |
 
@@ -53,10 +53,10 @@
 
 在单 Stage 内部，遇到显存放不下（如 30B Thinker 或 14B 视频 DiT）时，我们用 **TP / PP / EP / SP** 把一次前向计算切分到多张卡上——这些卡组成一个紧密耦合的集合通信组（NCCL / HCCL AllReduce / All-to-All），同生共死。
 
-但在多阶段全模态流水线里，**吞吐瓶颈常常是一个显存很小、单卡完全放得下的高步数阶段**（例如 Qwen3-Omni 的 3B Talker 或 200M Code2Wav）。如果你对一个 3B 模型做 TP=2，不仅省不了多少算力，反而白白引入每层两次 AllReduce 延迟税！正确的解法是**水平复制两个完全独立的单卡实例**，让偶数请求跑副本 0、奇数请求跑副本 1。
+若瓶颈阶段能装入单卡，可分别测试两种策略。TP 可以降低每卡权重占用，同时带来集合通信。独立副本把不同请求分到不同设备，能增加并发服务能力，但每个副本都需独立维护自己的请求状态。
 
-vLLM-Omni 将这一抽象工程化为一等对象 **`StagePool`**（`vllm_omni/engine/stage_pool.py`）`[A][B]`（`2610.09307v1` §2.3 Fig. 4）：
-- **一阶段一池，无共享集合通信世界**：每个逻辑 Stage 拥有且仅拥有一个 `StagePool`，池内管理若干独立 `EngineCore` 副本。**不同副本之间绝对没有共享的 NCCL/HCCL 集合通信世界（no shared collective world across the pool）**——TP、DP、PP、EP 全部收敛在单个 Replica 内部。因此一个副本宕机不会牵连池内其它健康副本，也无需全池重同步；
+对照[技术报告图 4](https://arxiv.org/html/2610.09307v1#S2.F4)与[本地副本选择代码](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1230-L1274)，可以看清 `StagePool` 的两项职责。`[A][B]`
+- **一阶段一池，无共享集合通信世界**：每个逻辑 Stage 拥有且仅拥有一个 `StagePool`，池内管理若干独立 `EngineCore` 副本。**不同副本之间绝对没有共享的 NCCL/HCCL 集合通信世界（no shared collective world across the pool）**——TP、DP、PP、EP 全部收敛在单个 Replica 内部。故障传播范围还取决于是否共享权重和剩余副本状态。
 - **跨节点成员与 Ray 定位**：跨主机部署的远程 Worker 副本成员关系通过可选的 **`Omni DP Coordinator`**（与分布式 Hub）维护；**Ray 退居为单 Replica 内部的正交进程启动器**，不再充当 Stage 级水平扩展的替代品 `[B]`。
 
 ### 2.2 为什么不能做无状态 Round-Robin？四级亲和路由与故障局部摘除
@@ -64,11 +64,11 @@ vLLM-Omni 将这一抽象工程化为一等对象 **`StagePool`**（`vllm_omni/e
 在全模态服务里，**有状态路由（Stateful Affinity）是正确性底线**：`async_chunk` 预热占位请求必须与后续增量块落到同一副本；多轮/全双工会话的 KV 历史固定驻留在原副本；Diffusion CFG 的正负条件对必须跟随父请求。因此 `StagePool` 严格执行**四级路由顺序** `[A][B]`：
 
 1. **优先级 1 · `Session Sticky`**：长连接多轮或全双工会话永远锁在原绑定副本；
-2. **优先级 2 · `Request Binding (_affinity)`（`STAGE-INV-100`）**：同一 `request_id` 的流式更新与取消一律发往已绑定副本，仅在副本失活（DOWN）时才重选；
+2. **优先级 2 · Request Binding**：本地使用 `_request_bindings`，分布式路径以 `_affinity` 记录地址。若既有绑定已失效，重新选路还要满足会话状态的恢复条件。
 3. **优先级 3 · `Inherited Affinity`**：伴随子请求（如 CFG 条件对）自动继承父请求绑定；
 4. **优先级 4 · 新请求负载均衡**：本地部署优先靠共置启发式（交替轮询双 Talker、按负载上限保护共置副卡、按参考音频哈希聚合缓存命中），分布式部署则通过 Hub 拉取健康节点并走最小队列长度均衡 `[A][B]`。
 
-**单副本宕机时如何收窄爆炸半径？** 因为池内各副本没有共享集合通信世界，某个副本崩溃后只会被摘除出活跃表，**仅绑定在故障副本上的请求失败**，同池健康副本上的会话毫发无损 `[A][B]`。
+**单副本故障会影响哪些请求？** [Orchestrator 的故障分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L2136-L2172)会在共享权重模式下终止共享组。独立副本模式中，若本阶段还有存活副本，失败范围主要是绑定到故障副本的请求。若本阶段已无存活副本，经过它的请求均会失败。历史会话丢失后还需考虑[冷启动和显式重置](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/stage_pool.py#L1067-L1099)。`[A]`
 
 <details class="ch02-note">
 <summary>核对 <code>StagePool</code> 选路源码符号与 3 卡 Qwen3-Omni 单副本宕机演练（Worked Trace）</summary>
@@ -82,14 +82,14 @@ vLLM-Omni 将这一抽象工程化为一等对象 **`StagePool`**（`vllm_omni/e
 
 **Worked Trace（3-GPU Qwen3-Omni：GPU 0 跑 Thinker，GPU 1/2 各跑 Talker + Code2Wav）**
 
-1. **正常选路**：多轮会话 `R_chat` 命中第 1 级 **`Session Sticky`** 锁定 GPU 1 副本 0；已预热的 `R_tts` 命中第 2 级 **`Request Binding`**（`_affinity["R_tts"] = replica_1`）落入 GPU 2 副本 1；新请求 `R_dup` 走第 4 级负载均衡（本地 `_select_talker_replica` / `select_code2wav_replica`，或分布式 `LeastQueueLengthBalancer`）。
-2. **故障注入（GPU 2 上 Talker 副本 1 OOM 崩溃）**：抛出 `EngineDeadError` → `Orchestrator._handle_dead_replica` 调用 `StagePool.evict_replica(replica_1)` 摘除故障副本 → 池内仍存健康副本 0，故**仅 `R_tts` 精准失败并清理上游预留资源**，GPU 1 上的 `R_chat` 毫发无损，新到达的 `R_dup` 自动转至副本 0 `[A][B]`。
+1. **正常选路**：多轮会话 `R_chat` 命中第 1 级 **`Session Sticky`** 锁定 GPU 1 副本 0；已预热的 `R_tts` 命中第 2 级 **`Request Binding`**（`_request_bindings["R_tts"] = replica_1`）落入 GPU 2 副本 1；新请求 `R_dup` 走第 4 级负载均衡（本地 `_select_talker_replica` / `select_code2wav_replica`，或分布式 `LeastQueueLengthBalancer`）。
+2. **故障推演（独立权重，假定只有 GPU 2 的 Talker 副本 1 退出）**：抛出 `EngineDeadError` → `Orchestrator._handle_dead_replica` 调用 `StagePool.evict_replica(replica_1)` 摘除故障副本 → 池内仍存健康副本 0，故**仅 `R_tts` 精准失败并清理上游预留资源**，GPU 1 上的 `R_chat` 毫发无损，新到达的 `R_dup` 自动转至副本 0 `[A][B]`。
 
 </details>
 
 ### 2.3 两大颠覆直觉的扩容实证：何时该融合？何时触发瓶颈回迁？
 
-掌握了 `StagePool` 机制之后，最危险的工程误区就是“手里拿着锤子，看什么都想拆卡加副本”。`2610.09307v1` 第 5 节给出两组极具含金量的对照实验，直接划定了多阶段部署的两条红线 `[B][C]`。
+[技术报告表 6](https://arxiv.org/html/2610.09307v1#S5.T6)、[表 7](https://arxiv.org/html/2610.09307v1#S5.T7)和[表 8](https://arxiv.org/html/2610.09307v1#S5.T8)使用的模型与工作负载不同。第一组对比完整部署方案，第二组检查下游复制后的性能走势。`[B]`
 
 #### 实证教训 A：单卡融合完胜双卡解耦（Qwen3-TTS 1-GPU vs 2-GPU，Table 8）
 
@@ -103,112 +103,118 @@ vLLM-Omni 将这一抽象工程化为一等对象 **`StagePool`**（`vllm_omni/e
 | **CosyVoice3 / clone** | `1 → 1` | **`64`** | `51145.9 → 1673.8` | `11.450 → 0.608` | `4.9 → 78.4` | Packed streaming（PRs `#8224, #8420`）跨请求批处理 Flow+HiFT，提 **`16.0×`**；WER `3.9% → 3.6%` |
 | **Higgs Audio v3 / default** | `1 → 1` | **`64`** | `7208.8 → 148.2` | `1.879 → 0.175` | `29.1 → 311.0` | MRv2 H200 profile（PR `#8226`），提 **`10.7×`**；WER `5.3% → 4.9%` |
 
-**深层启示**：当下游声码器足够轻量、整条流水线可以稳妥装进单张 80–141 GB GPU 时，**强行拆卡带来的跨进程调度与 D2H2D 传输税会彻底吞噬并行收益**。相反，用单卡融合把省下来的第二张卡做数据并行独立副本，整体集群单位卡吞吐直接放大 **`2.4×–5.2×`** `[D]`！这也完美印证了 [第 02 章](./02_vLLM-Omni演进与Stage_Graph范式.md) 的设计哲学——**逻辑上按 Stage 解耦，部署上由 `DeployConfig` 自由选择融合或拆离**（更多理论推导见 [第 08 章 SPG 拓扑第一性原理](./08_SPG拓扑理论与部署决策第一性原理.md)）。
+**如何用这张表选型？** 单卡融合在所测 Qwen3-TTS 场景中同时提高了吞吐和每卡产出。若两个独立副本能各自复现单卡吞吐，且负载充足、前端无共享瓶颈，两卡理论总吞吐可为原分离配置的 `2 × (1.20–2.61) = 2.40–5.22` 倍。这个外推还需实测，表 8 没有单独测量通信开销的贡献。`[D]`
 
-#### 实证教训 B：局部加副本触发 Amdahl 瓶颈回迁（Qwen3-Omni 3×H100 vs 2×H100，Tables 6–7）
+#### 实证教训 B：下游局部扩容的收益随负载变化（Qwen3-Omni，表 6–7）
 
 另一个经典陷阱发生在重型三阶段流水线里。在 `2610.09307v1` 的 Nightly CI（NVIDIA H100, Fixed-Len-2500/900, `async_chunk` ON）测试中，团队将 Qwen3-Omni 从 2 卡（1×Thinker + 1×Talker/Code2Wav）扩容至 3 卡（**1×Thinker + 2×Talker/Code2Wav**），结果出现了极具启发性的反转 `[B][C]`：
 
-| 并发 $C$ | 2×H100（Table 6, `async_chunk` ON）<br>TTFT / RTF | 3×H100（Table 7, `replica=2` 下游）<br>TTFT / TTFP / TPOT / RTF | 瓶颈定位与系统诊断 |
+| 并发 $C$ | 2×H100（Table 6, `async_chunk` ON）<br>TTFT / RTF | 3×H100（Table 7, `replica=2` 下游）<br>TTFT / TTFP / TPOT / RTF | 直接观察 |
 | :---: | :---: | :---: | :--- |
-| **$C=8$** | `271.9 ms` / `0.236` | **`130.6 ms`** / `486.5 ms` / `8.0 ms` / **`0.190`** | 下游排队主导 → 扩 2× Talker/Code2Wav 立竿见影，TTFT 砍半、RTF 降 `19.5%` |
-| **$C=16$** | — | `278.6 ms` / `954.2 ms` / `11.1 ms` / `0.396` | 整体线性爬坡 |
-| **$C=24$** | — | `324.7 ms` / `1289.7 ms` / `16.2 ms` / `0.410` | 接近单卡 Thinker 拐点 |
-| **$C=32$** | **`507.8 ms`** / **`0.630`** | **`911.6 ms`** / `2196.8 ms` / `20.7 ms` / **`0.732`** | **瓶颈回迁警告**：3 卡 RTF 反高于 2 卡！单卡 Thinker 准入与跨 Stage 交接成为新瓶颈 |
+| **$C=8$** | `271.9 ms` / `0.236` | **`130.6 ms`** / `486.5 ms` / `8.0 ms` / **`0.190`** | TTFT 砍半、RTF 降 `19.5%` |
+| **$C=16$** | — | `278.6 ms` / `954.2 ms` / `11.1 ms` / `0.396` | 缺少同档两卡对照 |
+| **$C=24$** | — | `324.7 ms` / `1289.7 ms` / `16.2 ms` / `0.410` | 缺少同档两卡对照 |
+| **$C=32$** | **`507.8 ms`** / **`0.630`** | **`911.6 ms`** / `2196.8 ms` / `20.7 ms` / **`0.732`** | 3 卡 RTF 高约 16.2%，TTFT 也更长 |
 
-为什么多加了一张 H100，在 $C=32$ 下反而变慢了？因为 Fixed-Len-2500/900 拥有长达 2500 token 的重输入与 900 token 文本输出，单卡 Thinker 在 $C=32$ 下已经逼近计算与 KV 带宽上限，叠加多副本交接扇出与调度争用，**瓶颈已经从下游 Talker 迁移回上游 Thinker**。在多阶段流水线中，**盲目对单一 Stage 叠副本无法突破串联链路的最小吞吐环节**（我们将在 [第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md) 进一步对比 Seed-TTS 短句 vs 2500/900 长句为何扩容曲线不同）。
+**能据此断定 Thinker 已经饱和吗？** [表 7 前的分析](https://arxiv.org/html/2610.09307v1#S5.T7)提出上游准入与跨阶段交接可能占主导。现有数据没有拆开两者，更不能据此断定 KV 带宽达到上限。建议固定卡型、版本、请求集、并发与下游放置，仅改变副本数，追踪各阶段队列时间、实际批大小、GPU 时间与交接等待。再固定拓扑，单独改变输入长度。第 04 章的 Seed-TTS 实验可作另一种负载参照。`[B][D]`
 
 ---
 
-## 3. 跨 Stage 数据面：4 类强类型载荷、7 种 D2H2D 连接器与 `AR → DiT` Paged KV
+## 3. 跨 Stage 数据面：载荷、放置与接收方式
 
-当逻辑 Stage 被分布在不同进程、不同 GPU 甚至不同物理节点上，如何把大张量高效、确定性地交给下游？vLLM-Omni 实施了彻底的 **Control / Data Plane Split（控制/数据面分离）**，并进一步在数据面内部把**载荷语义管理**（`OmniRunnerDataPlane` & 专用 KV Manager）与**底层字节传输**（`OmniConnectorBase`）一分为二（整体路径可对照开篇交互蓝图 Tab 2）`[A][B]`。
+当逻辑 Stage 分布在不同进程、设备或节点时，先区分路由决策、载荷语义与字节搬运。常规对象传递、旧式 KV 整包收发、原生 KV 页导入在这三个层次上的分工各有不同。
 
 ### 3.1 四类强类型载荷与两种交付模式
 
-vLLM-Omni 不允许各 Stage 往消息队列里乱塞无契约的 Python dict，而是由 Stage Runners 与 Bridge Processors 将跨阶段产物规范为 **4 类强类型中间载荷（Typed Payloads）** `[B]`（`2610.09307v1` §2.4 Fig. 5）：
+[技术报告 §2.4 图 5](https://arxiv.org/html/2610.09307v1#S2.F5)把典型跨阶段中间数据归为四类。接入新模型时，应继续核对实际的生产和消费字段。`[B]`
 
 | 载荷类别 | 典型边与代表模型 | 载荷张量与必带元数据 | 消费端消费方式 |
 | :--- | :--- | :--- | :--- |
 | **1. Hidden States & Embeddings** | `Thinker → Talker`（Qwen3-Omni） | 选定层 hidden states、prompt embeddings、TTS special embeddings + 用于计算 Talker prompt 长度的 token-id 元数据 | 每解码步融合进 Talker 前向输入 |
 | **2. Codec Codes** | `Talker → Code2Wav`（Qwen3-Omni, TTS） | 离散音频编解码矩阵（RVQ rows），以 `codes.audio` 键发布 + 块边界元数据（`left-context size` 与 `finished` 标志） | 声码器按块解码并裁剪左上下文拼装 PCM |
-| **3. Paged KV Blocks** | `Prefill → Decode`（Omni PD）、`AR → DiT`（GLM-Image, HunyuanImage-3.0） | 直接从 vLLM 分页块表提取的 Key/Value 注意力缓存块（注意：**是注意力 KV 块而非隐藏层激活**） | 注入 Decode KV 或目标 Diffusion Paged KV |
+| **3. KV 状态** | Prefill → Decode，HunyuanImage 的 AR → DiT | 依据源端块表提取 KV 或按原生连接器契约传输 | 按配置由载荷接收器注入，或由调度器管理目标页 |
 | **4. Latents & Multimodal Tensors** | `DiT → VAE`、Diffusion / World Model 边 | DiT/VAE 潜变量张量与相关伴随张量（既非 AR 激活也非 KV 块） | VAE 解码或跨步条件化输入 |
 
 在交付节奏上，系统按边支持两种模式 `[A][B]`：
-- **`async_chunk`（增量块流式）**：上游一产出一批 tokens 或 codec frames，即由 `OmniRunnerDataPlane` 按 `{external_req_id}_{stage_id}_{chunk_id}` 键写入连接器，下游已预热至 `WAITING_FOR_CHUNK` 并持续消费，Orchestrator 抑制逐块控制面转发。针对 TTS 场景，vLLM-Omni 还引入了 **Adaptive Chunk Ramp（自适应块斜坡）**，结合下游声码器缓冲区水位动态调节 chunk 大小（例如 Qwen3-Omni 最新主干演进出 `codec_chunk_ramp: [1, 2, 4, 8, 16, 25]`），兼顾极低首包 TTFP 与长句零音频欠载（underrun）`[A][B]`。
+- **`async_chunk`（增量块流式）**。下游可在完整结果产生前消费分块，边上明确块序号和结束标识。Qwen3-Omni 的[固定帧数斜坡](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_omni.py#L1174-L1193)依次调整窗口。标准 CUDA 覆盖将 [ramp 设为 null](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe.yaml#L117-L124)，恢复 4 帧首块。[H200 专用配置](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/qwen3_omni_moe_h200.yaml#L35-L39)可用 `[1,2,4,8,16,25]`。按反馈改变块长的 [AdaptiveChunkController](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/model_executor/stage_input_processors/qwen3_tts.py#L343-L367)属于 Qwen3-TTS 的另一条实现。`[A]`
 - **`full-payload`（整段屏障交接）**：上游累积至 Stage 完成时一次性发布，下游在调度门控后等待载荷就绪。在 `full-payload` 模式下，`OmniRunnerDataPlane` 依据调度器给出的终态信号与 `discarded_req_ids` 精确管理落盘与回收，并在发生抢占续跑时自动执行 **token 边界去重合并**，避免重复拼接中间激活 `[A][B]`。
 
-### 3.2 `OmniConnectorBase` 窄契约：为什么当前全是 D2H2D？Direct D2D 路线图在哪？
+### 3.2 同一个 OmniConnector 接口会经过哪些内存？
 
-`OmniConnectorBase`（`vllm_omni/distributed/omni_connectors/`）刻意设计为极简的**纯传输契约**，仅暴露 4 个接口：`put(from_stage, to_stage, put_key, data) -> (success, size, metadata)`、`get(from_stage, to_stage, get_key, metadata=None) -> (obj, size)`、`cleanup` 与 `health`，恪守三条硬不变量 `[A][B]`：
+[OmniConnectorBase](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/connectors/base.py#L16-L91)定义 `put`、`get`、`cleanup` 和 `health` 等操作，还提供超时读取和关闭入口。实现需遵守三项约束。`[A][B]`
 - `CONNECTOR-INV-001`：**只传输、不路由**——严禁在 Connector 中决策下一跳逻辑 Stage 或夹带模型执行策略；
 - `CONNECTOR-INV-002`：生产端与消费端对张量身份、形状、dtype、设备放置与完成语义严格一致；
 - `CONNECTOR-INV-003`：正常完成、取消、异常与关停时确定性回收共享内存段与远端句柄，防止孤儿数据泄漏。
 
-同时，**每条逻辑边可以异构组合不同的 Connector 后端**——例如单机内 `Thinker → Talker` 走 `SharedMemoryConnector` 传 hidden-state chunks，而跨节点的 `Prefill → Decode` 或 `AR → Remote DiT` 走 `MooncakeTransferEngineConnector`（RDMA）传打包 KV 块，并可配合预取（prefetch）掩盖注入延迟 `[B]`。
+[分离推理概览](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/feature/disaggregated_inference.md?plain=1#L107-L111)把连接器概括为 D2H2D，并把专用 D2D 后端列入路线图。实际选型还要读同一提交的[传输引擎内存池说明](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/feature/omni_connectors/mooncake_transfer_engine_connector.md?plain=1#L107-L116)和[设备载荷打包分支](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/kv_transfer_manager.py#L763-L773)。`[A][B]`
 
-**与上游 vLLM 分布式传输原语的定位区分**：上游 vLLM 原生内置三类专有通信原语——`kv_transfer`（专管 PD 分离 KV Cache）、`ec_transfer`（专管视觉 Encoder Embedding）与 `device_communicators`（专管集合通信 NCCL/SHM）。vLLM-Omni 没有推翻它们，而是用 `OmniConnectorBase` 在其之上抽象出**任意 DAG 边、任意多模态载荷统一的 `put/get` 泛化层**，既可按边热插拔 7 种后端，也能在底层封装 vLLM 原生 KV 传输路径 `[A][B]`。此外，在 `full-payload` 交接下，`OmniRunnerDataPlane` 结合调度器终态信号与 `discarded_req_ids` 精准控制落盘、放弃与抢占续跑时的 **token 边界去重合并**，防止上游被抢占重算后向下游重复投递同一段前缀激活 `[A][B]`。
+| 载荷与配置 | 典型数据流 | 仍有哪些成本 |
+| :--- | :--- | :--- |
+| GPU 张量经普通 SHM 交接，目标仍为 GPU | GPU → Host SHM → GPU | D2H、主机处理与 H2D，可尝试和计算重叠 |
+| Mooncake TE，`memory_pool_device: cpu` | GPU → CPU 固定池 → RDMA → CPU 固定池 → GPU | 主机中转、网卡传输与完成通知 |
+| Mooncake TE，支持原始载荷且设备打包成功，使用 CUDA 池和 GPUDirect | 设备打包 → GPU 池 → RDMA → GPU 池 | [打包仍有设备复制](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/kv_transfer_manager.py#L220-L233)，需检查 GPU 与 NIC 的 PCIe 拓扑 |
 
-> [!IMPORTANT]
-> **深度追问：为什么 vLLM-Omni 目前全部 7 种 Connector 均工作在 D2H2D（Device → Host → Device）模式？直接 D2D 难在哪？** `[B][D][U]`
->
-> 1. **为什么现在是 D2H2D？**
->    - **多硬件平台可移植不变量**：vLLM-Omni 同时覆盖 CUDA、ROCm、MUSA、Ascend NPU 与 Intel XPU 五大生态，且支持异构硬件混布不同 Stage（如某节点 NPU 跑 AR、另一节点 GPU 跑 DiT）。统一落到 Host 共享内存或受管 Host 内存池再由 RDMA/SHM 搬运，能让上层控制面、序列化格式与 7 种后端共享同一套 `put/get` 语义；
->    - **与独立异步生命周期解耦**：Producer 完成 D2H 写入 SHM / Mooncake 缓冲区后即可立刻释放自身 GPU 显存进入下一解码步，无需与尚未调度到该请求的 Consumer GPU 保持显存同步锁定（避免 GPU 显存死锁或 UAF 悬垂指针，对比 [第 10 章](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) SGLang-Omni 为实现同机 Direct/Pooled CUDA IPC 所必须专门设计的 64 KiB 槽位分配器与 `stranded_slots` 延迟回收机制）。
-> 2. **D2H2D 的真实代价与直接 D2D 路线图 `[U]`**：
->    - 2026-02 Table 1 实测显示，对于 Qwen2.5-Omni 常规中小型载荷，SHM 耗时 `5.49 ms`（Thinker2Talker）/ `0.53 ms`（Talker2Vocoder），Mooncake 耗时 `8.28 ms` / `3.34 ms`，在数十秒端到端推理中占比可控 `[B]`；
->    - 但在**超高并发逐 token 流式交接**或**百兆级 `AR → DiT` 长序列 KV 块搬运**场景下，PCIe D2H + Host 内存拷贝 + H2D 的双倍带宽税与 CPU 调度开销会显著抬升尾延迟。官方 `feature/disaggregated_inference/` 文档明确将 **基于 NCCL / UCX / IPC 的直接 D2D（Device-to-Device）Connector** 列为下一步演进路线图 `[B][U]`。
+支持原始载荷的 KV 连接器会优先尝试设备侧打包。失败后可改用字节串，再退到对象表示。仅看到连接器名称，不能确定本次传输实际经过的内存，更不能推断全程无复制。`[A]`
 
-### 3.3 专有 KV 传输双路径：Omni PD 分离与跨范式 `AR → DiT` Paged KV
+[早期论文表 1](https://arxiv.org/html/2602.02204v1#S4.T1)测的是 Qwen2.5-Omni。Thinker 到 Talker、Talker 到 Vocoder 经 SHM 分别耗时 5.49 和 0.53 ms，经 Mooncake 分别为 8.28 和 3.34 ms。做新的性能对比要固定载荷大小、设备拓扑和软件版本，并把首次连接和稳态传输分开测。`[B][D]`
 
-虽然 KV Blocks 的字节搬运复用底层 `OmniConnector`，但其**提取、寻址与注入绝不混入普通 hidden-state/codec 通道**，而是由专用的 **Omni KV Transfer Manager** 驱动两条高阶路径 `[B]`（`2610.09307v1` §2.4）：
+### 3.3 先识别 AR 到 DiT 的模型契约
 
-1. **路径一 · Omni Prefill–Decode（PD）分离**：
-   把相邻两个 AR Stage 标记为 producer/consumer 并绑定 KV 连接器（如 `MooncakeTransferEngineConnector`）。与纯文本 PD 分离的关键差异在于：`OrchestratorRequestState` 不仅向 Decode 阶段的采样参数注入 **remote bootstrap 与 request identifiers**，还会**保留必须跨越交接的多模态伴随输出（multimodal side outputs）**，确保 Decode 端接续生成时不丢失音视频多模态上下文，无需绕回客户端 API 重构请求。此外，AR Stage 内部前缀缓存命中（block hit）时，亦支持**可选复用缓存的 hidden states 与多模态伴随张量** `[B]`。
-2. **路径二 · 跨范式 `AR → DiT` Paged KV Transfer**：
-   在多模态理解+图像生成混合模型（如 **HunyuanImage-3.0**、**GLM-Image**）中，如果 AR Stage 做完多模态推理后，只把一段“改写后的文本提示词”交给 DiT，那么 AR 辛苦编码的高维细粒度视觉/语义上下文就会在文本瓶颈中严重失真，且 DiT 还得再跑一遍重型 Text Encoder！
-   vLLM-Omni 通过 **跨范式 `AR → DiT` Paged KV Transfer** 彻底打通了两个异构计算范式的注意力记忆——直接把 AR Stage 的分页注意力键值块搬进 Diffusion Stage 的注意力池中。
+**Prefill → Decode** 延续同一自回归任务，需保留缓存寻址和后续解码需要的多模态伴随输出。**AR → DiT** 的条件由模型定义，仅凭拓扑不能决定载荷类型。`[B]`
 
-#### Worked Trace：一条 HunyuanImage-3.0 请求的 `AR → DiT` Paged KV 块表交接全链路
+- **GLM-Image**。看[原论文图 2(b)](https://arxiv.org/html/2602.02204v1#S2.F2)和[部署文件](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/glm_image.yaml#L10-L35)。AR 生成离散视觉先验，[DiT 消费端](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/models/glm_image/pipeline_glm_image.py#L752-L770)读取 `prior_token_ids`。图像编辑路径还会用 [prior_token_image_ids](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/models/glm_image/pipeline_glm_image.py#L829-L836) 构造本地 KV。计算这条边的带宽时应统计先验 ID。`[A][B]`
+- **HunyuanImage-3.0**。两阶段配置可以复用 AR 注意力状态。以下两张图各对应一份完整部署文件，控制消息省略了重试和错误路径。`[A]`
 
-下面我们逐步追踪一条开启跨范式 `AR → DiT` Paged KV（且目标端启用 Scheduler 托管 **Diffusion Paged KV**）的 HunyuanImage-3.0 请求如何完成零信息损失交接 `[B][D]`：
+#### 方案 A · 旧式整包收发，DiT 接收并使用 past_key_values
+
+[部署文件 hunyuan_image_3_moe.yaml](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/hunyuan_image_3_moe.yaml#L8-L69) 的基础 CUDA 配置在 AR 与 DiT 各使用 TP=2。生产端打开 `omni_kv_config.need_send_cache`，消费端打开 `need_recv_cache`，通过 Mooncake Transfer Engine 的 CPU 池走 RDMA。`[A]`
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant Orch as Orchestrator (Control Plane)
-    participant AR as Stage 0: AR Engine (Hunyuan-A13B)
-    participant KVM as Omni KV Transfer Manager
-    participant Conn as OmniConnector (SHM / Mooncake RDMA)
-    participant DiTSched as Stage 1: Diffusion Scheduler
-    participant DiTRun as Stage 1: Diffusion Runner (DiT)
-
-    Orch->>AR: Submit Stage-0 multimodal AR reasoning request
-    AR->>AR: Causal Prefill + Reasoning -> populate vLLM Paged Block Table
-    AR->>KVM: Stage-0 complete, pass block_table & seq_len
-    KVM->>KVM: Gather K/V blocks directly from AR paged block table
-    KVM->>Conn: put(from=0, to=1, key=kv_key, payload=PagedKVBlocks)
-    Conn-->>KVM: Return lightweight connector metadata (SHM handle / RDMA addr)
-    KVM-->>Orch: Emit Stage-0 completion + KV connector metadata (NO bulk bytes)
-    Orch->>DiTSched: Forward Stage-1 request with KV metadata
-    DiTSched->>DiTSched: Reserve target Diffusion Paged KV physical blocks
-    DiTSched->>DiTRun: Dispatch DiffusionSchedulerOutput (with diffusion_kv_metadata)
-    DiTRun->>Conn: get(from=0, to=1, key=kv_key, metadata) [optional prefetch]
-    Conn-->>DiTRun: Stream Paged KV blocks into reserved target paged blocks
-    DiTRun->>DiTRun: Bind as past_key_values -> execute DiT denoising steps
-    DiTRun->>Conn: cleanup(kv_key) -> deterministically reclaim SHM / remote pool
+    participant AR as AR Worker
+    participant KV as OmniKVTransferManager
+    participant TE as Mooncake TE
+    participant D as DiT Worker
+    AR->>KV: 交付请求标识、块表与序列长度
+    KV->>KV: 提取 KV 并打包
+    KV->>TE: put 载荷
+    D->>TE: 经接收端 Manager 取回或预取
+    TE-->>D: 返回 KV 载荷
+    D->>D: 注入 past_key_values 并执行去噪
 ```
 
-**四个关键工程细节值得反复咀嚼**：
-1. **为什么不用“黑盒连续内存转储（opaque contiguous dump）”？**
-   早期跨框架传 KV 往往把块表拼成一大块连续 tensor 扔给下游，下游 DiT 只能在模型私有属性里挂一个临时大缓冲区，结果既无法和 Diffusion Continuous Batching 共享显存池，又极易在多请求并发时造成显存碎片与 OOM。启用 Scheduler 托管的 **Diffusion Paged KV** 后（`DiffusionSchedulerOutput.diffusion_kv_metadata`），KV 块被直接纳入目标侧分页块管理器统一调度与回收 `[A][B]`。
-2. **别把跨 Stage `AR → DiT` KV 和单实例 `AR–Diffusion Backend` 弄混**：
-   前者是独立 AR Stage 与独立 DiT Stage 之间经 `OmniConnector` 跨进程搬运分页 KV（如 HunyuanImage-3.0）；后者（如世界模型 DreamZero-DROID）是在**同一个引擎进程、同一个模型实例内部**用 runner-local vLLM block manager 跨分块 rollout 持久化会话级 KV，完全不走 `OmniConnector` `[B]`。
-3. **控制面零字节税与载荷量级直觉**：
-   以一条 `2,048` token 的多模态上下文（每 token `128 KiB` KV 缓存）为例，单请求 `AR → DiT` 分页 KV 块体积即达 **`256 MiB`**（约 `268.4 MB`，在 D2H2D 路径下经 PCIe/SHM 或 RDMA 搬运耗时 `~5.4–16.7 ms`，不同链路带宽对比详算见 [附录 Q8](./附录_全模态推理系统工程实战与推演手册.md)）`[D]`。而在第 7–8 步穿越 Orchestrator 控制面的仅是几十字节的 `connector metadata`，彻底避免百兆级 K/V 张量挤爆控制进程。
-4. **成熟度透明标注 `[U]`**：
-   2026-10 报告 §2.4 与 §7 明确指出，目标端 **Diffusion Paged KV** 与 cache-aware admission 在各模型族间的覆盖率仍在持续演进中，目前以 HunyuanImage-3.0 等代表模型先行落地，尚未覆盖全部混合扩散模型线 `[B][U]`。
+[旧式接收逻辑](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/worker/diffusion_model_runner.py#L1003-L1027)负责消费预取结果或同步接收，随后[给请求写入状态](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/distributed/omni_connectors/kv_transfer_manager.py#L1595-L1625)。源端使用块表提取 KV，并不要求目标端直接导入调度器预留的物理页。`[A]`
+
+#### 方案 B · 原生分页导入，DiT 调度器管理目标页
+
+[部署文件 hunyuan-image-3-mooncakeconnector.yaml](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/hunyuan-image-3-mooncakeconnector.yaml#L5-L66) 的两个 Stage 各有两个 TP=2 的副本。双方通过 `kv_transfer_config` 分别声明 `kv_producer` 和 `kv_consumer`，使用原生 MooncakeConnector 与 TCP。DiT 配置 `diffusion_kv_mode: paged_scheduler`，禁用 sleep，保证已注册的页保持映射。`[A]`
+
+```mermaid
+sequenceDiagram
+    participant A as AR 生产端
+    participant S as DiT 调度器
+    participant K as 原生 KV Connector
+    participant D as DiT Worker
+    A-->>S: 经请求路由传递寻址元数据
+    S->>S: 为请求预留目标页
+    S->>K: 注册接收并关联目标页
+    A->>K: 提供源 KV
+    K-->>D: 在注册页完成传输
+    D->>D: 使用已计算长度与页表执行注意力
+    D-->>S: 结束后按传输完成状态回收
+```
+
+[调度器预留页与登记传输](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/base_scheduler.py#L237-L286)时，需区分两个层次的字段。
+
+1. [新请求记录](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/interface.py#L216-L239)上的 `scheduled_new_reqs[i].diffusion_kv_metadata` 描述该请求的分页状态。
+2. [调度输出顶层](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/interface.py#L280-L304)的 `kv_connector_metadata` 用于本轮连接器操作。Worker 初始化 [ActiveKVConnector](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/worker/diffusion_model_runner.py#L841-L858)，执行时记录 [kv_computed_tokens 并构造分页注意力元数据](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/worker/diffusion_model_runner.py#L1182-L1201)。传输未结束时，[不能提前释放目标页](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/base_scheduler.py#L695-L707)。`[A]`
+
+> [!IMPORTANT]
+> [配置校验](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/data.py#L1622-L1647)禁止 `paged_scheduler` 配合旧式 `need_recv_cache`，也禁止原生传输与旧式收发同时启用。原生模式下，[Runner 的旧式 KV 接收管理器为 None](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/worker/diffusion_model_runner.py#L299-L302)。同名的 Mooncake 产品族既有通用载荷后端也有原生 KV 连接器，判断时先看 YAML 字段位置。`[A]`
+
+**再算一次字节数。** 假设 2,048 个上下文 token 每个占 128 KiB，则单请求含 256 MiB 逻辑 KV。实际传输还取决于分片、页填充、已复用前缀和协议开销。按 [附录 Q8](./附录_全模态推理系统工程实战与推演手册.md) 的带宽假设可以估计理想耗时，不能替代两份部署各自的端到端测量。`[D]`
+
+**同一实例的状态复用**另有实现。例如 AR–Diffusion 后端可在同一引擎内以本地块管理器持有跨分块的会话 KV，无需为每次 rollout 配跨 Stage 传输。见[技术报告 §2.3–2.5](https://arxiv.org/html/2610.09307v1#S2.SS3)。`[B]`
 
 ---
 
@@ -249,16 +255,17 @@ flowchart TB
     SessCtrl --> TS
 ```
 
-这套 Session 控制面由四大工程支柱构成 `[A][B]`：
+[技术报告图 6](https://arxiv.org/html/2610.09307v1#S2.F6)将长期会话中的共同需求和模型专属状态分开。下面按协议、状态、轮次与资源治理四项说明。`[B]`
 
 1. **三层 Realtime/Duplex 线协议编解码（`vllm_omni/protocol/{realtime,duplex}/`）**：
-   面向 WebSocket `/v1/realtime?duplex=1` 与 `/v1/duplex` 构建纯净协议层——Tier 1 完整对齐 OpenAI Realtime 协议的 **30 个服务端事件与 10 个客户端命令**；Tier 2 提供协议扩展子类；Tier 3 封装 vLLM-Omni 专属全双工扩展与错误码。且受 **`ENTRY-INV-002`** 严格保护：`vllm_omni/protocol/**` 严禁反向导入 `engine / entrypoints / model_executor / worker / clients`，保证协议包可独立测试与复用 `[A][B]`。OpenPI 机器人控制面则采用二进制 **msgpack WebSocket**（`ServingRealtimeRobotOpenPI`），连接建立时通告 action horizon、keys 与分辨率，以单序列粘性亲和执行 `obs → actions` 闭环 `[B]`。
+   面向 WebSocket `/v1/realtime?duplex=1` 与 `/v1/duplex` 构建纯净协议层——Tier 1 完整对齐 OpenAI Realtime 协议的 **30 个服务端事件与 10 个客户端命令**；Tier 2 提供协议扩展子类；Tier 3 封装 vLLM-Omni 专属全双工扩展与错误码。且受 **`ENTRY-INV-002`** 严格保护：`vllm_omni/protocol/` 严禁反向导入 `engine / entrypoints / model_executor / worker / clients`，保证协议包可独立测试与复用 `[A][B]`。OpenPI 机器人控制面则采用二进制 **msgpack WebSocket**（`ServingRealtimeRobotOpenPI`），连接建立时通告 action horizon、keys 与分辨率，以单序列粘性亲和执行 `obs → actions` 闭环 `[B]`。
 2. **有意识的状态所有权切分（Deliberate State Ownership Split）**：
    把会话状态一锅炖进黑盒字典，必然导致显存失控和算子低效。vLLM-Omni 划出一条极其清晰的分界线 `[B]`：
    - **注意力 Paged KV**（包括 AR 对话 KV 与 AR–Diffusion 会话级 KV）：全部保留在 **Engine KV Pool** 内，与块表分配及 FlashAttention / PagedAttention 算子紧耦合；
    - **非 KV 连续状态**（例如世界模型的 latent rings、滑窗特征缓冲 feature buffers）：交由 **Typed Session-State Layer** 统一托管，提供精确的**设备驻留字节统计**（byte accounting）、显存吃紧时的**主机内存卸载**（host offload）以及标准五原语 **`allocate` / `commit` / `view` / `reset` / `evict`**。
 3. **Epoch / Turn Fences（代际与轮次栅栏）**：
    在全双工“边听边说”的并发双向 I/O 中，用户随时可能开启新一轮发言，而旧轮次的音频分片或控制信号可能仍在流水线通道中飞行。Session 层为每个轮次打上单调递增的 **Epoch / Turn Fence** 元数据——任何携带过期栅栏号的迟到分片在进入下游前被无条件丢弃，彻底杜绝跨轮次状态污染 `[B]`。
+   - [Qwen3-Omni 的播放校准](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/serving/realtime_duplex_api.md?plain=1#L93-L110)可按 token 速率估计或基于 ASR 匹配已播前缀，两种实验选项默认关闭且互斥。[MiniCPM 自动回复](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/serving/realtime_duplex_api.md?plain=1#L708-L734)能结合播放确认处理打断后的保留范围。评测覆盖与具体版本的能力需分别核对。`[B]`
 4. **分场景准入与显存回收治理**：
    - **Full-Duplex**：强制施加**硬并发会话上限（hard session caps）**，防止实时长连接耗尽 GPU 预算；
    - **World Models**：超出显存或会话上限时触发 **LRU 驱逐**回收非活跃世界状态；
@@ -291,10 +298,10 @@ vLLM-Omni 通过与 **VeRL-Omni** 的深度协作，展示了极克制的架构�
 
 | # | 典型反模式 | 实证后果与底层根因 | 推荐工程策略 |
 | :---: | :--- | :--- | :--- |
-| **1** | **不测显存余量，把所有多阶段模型一律按“1 Stage = 1 GPU”拆卡部署** | Qwen3-TTS H200 Table 8 铁证：双卡分离比单卡融合多花一倍 GPU，吞吐反跌 **`1.20×–2.61×`**，TTFP 从 `29.1 ms` 暴涨至 `121.3 ms` `[B]` | 凡单卡能容纳且无需异构精度隔离的轻型多阶段流水线（尤其 TTS），优先通过 `DeployConfig` 启用单卡融合 + 多卡数据并行 |
-| **2** | **高并发排队变慢后，盲目只给 Talker/Code2Wav 翻倍加副本而不看上游饱和度** | Qwen3-Omni 3×H100 Table 7 铁证：长句 2500/900 在 $C=32$ 时单卡 Thinker 率先饱和，下游 `replica=2` 反致 RTF 从 `0.630` 劣化至 `0.732` `[B][C]` | 扩容前先测各 Stage 独立队列深度与 TPOT 拐点，按端到端服务率比例配平上下游副本数 |
+| **1** | 统一按每个 Stage 独占一张卡部署 | H200 上 Qwen3-TTS 三类任务单卡融合吞吐为双卡分离的 1.20–2.61 倍 `[B]` | 确认显存和模型兼容后，在相同负载上对比融合与拆分 |
+| **2** | 排队变慢后只给下游扩容 | Fixed-Len-2500/900 在 C=32 时，2 卡到 3 卡的 RTF 从 0.630 升到 0.732 `[B]` | 分别采集准入等待、交接耗时和各阶段批大小，再定位瓶颈 |
 | **3** | **在 `OmniConnector` 插件里夹带选路逻辑或直接访问模型内部状态** | 破坏 `CONNECTOR-INV-001`（只传输、不路由）与多硬件可移植性，导致跨节点/异构芯片回退失败 `[A][B]` | Connector 严守 `put/get/cleanup/health` 窄契约；路由归 `Orchestrator`/`StagePool`，载荷语义归 `OmniRunnerDataPlane`/KV Manager |
-| **4** | **把 `AR → DiT` 跨 Stage KV 传输与单实例 `AR–Diffusion Backend` 混为一谈** | 错误地为 DreamZero-DROID 强配跨 Stage Connector，或为分卡 HunyuanImage-3.0 遗漏 Omni KV Transfer Manager 配置 `[B]` | 单实例跨 rollout 状态走内置 runner-local vLLM block manager；跨物理 Stage 传递则显式配置 `AR → DiT` KV 边与目标 Diffusion Paged KV |
+| **4** | 看到 AR → DiT 就启用所有 KV 开关 | GLM-Image 传递视觉先验，HunyuanImage 的两种 KV 收发模式互斥 `[A]` | 先核对模型消费字段，选择一份完整 YAML，再检查版本与设备映射 |
 | **5** | **全双工 / 实时会话开发忽略 Epoch/Turn Fence 与硬并发上限** | 并发双向 I/O 中旧轮次迟到音频帧混入新回复引发逻辑错乱，且长连接无限堆积直接打爆显存 `[B]` | 强制开启 Epoch/Turn Fence 丢弃过期分片，并针对负载分别配齐 hard caps（Full-Duplex）、LRU（World Models）或 idle timeout（Video/OpenPI） |
 
 ---
@@ -302,8 +309,8 @@ vLLM-Omni 通过与 **VeRL-Omni** 的深度协作，展示了极克制的架构�
 ## 6. 本章小结与下章导航
 
 本章补齐了 vLLM-Omni 从“单实例运行时”迈向“大规模多模态生产集群”的三块核心拼图：
-- **扩展面**：`StagePool` 以无共享集合通信世界的独立副本 + 四级亲和路由实现按需扩容，同时用实测划清“轻型模型优先单卡融合”与“重型流水线谨防上游 Amdahl 瓶颈回迁”两条部署红线；
-- **数据面**：以 4 类强类型载荷与 7 种 D2H2D `OmniConnector` 实现控制/数据解耦，并用跨范式 `AR → DiT` Paged KV 打通自回归与扩散模型的注意力记忆（同时也如实直面了当前 D2H2D 带宽税与 Direct D2D 演进缺口）；
+- **扩展面**：StagePool 支持独立副本和有状态亲和路由。评估扩容时要比较相同工作负载，同时确认共享权重组的故障边界。
+- **数据面**：先识别先验 ID、嵌入、码本或 KV 等载荷，再区分整包收发和原生分页导入。内存池、序列化与拓扑共同决定实际复制路径。
 - **控制延伸面**：通过 Engine KV 与 Typed Session-State 分权、Epoch/Turn Fence 与三层协议栈承接全双工/世界模型/机器人闭环，并以 6 项窄控制面原语支撑 VeRL-Omni 强化学习 Rollout。
 
-接下来，让我们把前两章学到的全部控制面、副本池、数据面与 MRv2 机制，全部投放到最经典、数据最详实的一只生产标本上——请进入 **[第 04 章：Qwen3-Omni 多阶段推理六层优化复盘](./04_Qwen3-Omni多阶段推理六层优化复盘.md)**，亲手复盘一套三阶段全模态流水线是如何通过六层正交优化实现 **5.4× 吞吐跃升**与 **89.3% TTFP 暴降**的！如果你想横向对比 SGLang-Omni 如何用四层零拷贝通信（Direct/Pooled CUDA IPC）和全双工打断协议解决同一组挑战，可同时对照阅读 **[第 10 章](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md)** 与 **[第 11 章](./11_Full-Duplex全双工交互式运行时.md)**。
+[第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md)将拆解 Qwen3-Omni 的五档配置对照和第六项独立优化。对照 [第 10 章](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md)和[第 11 章](./11_Full-Duplex全双工交互式运行时.md)，可进一步比较不同放置下的通信与打断协议。

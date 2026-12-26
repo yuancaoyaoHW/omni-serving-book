@@ -2,7 +2,7 @@
 """Deterministic builder for the offline Omni-Serving Interactive Reader Portal.
 
 Reads:
-  - textbook/*.md (all 15 chapters across 5 parts; tolerates missing chapters gracefully during parallel drafting)
+  - textbook/*.md (all 15 chapters across 5 parts; fail the build if any are missing)
 
 Outputs:
   - docs/data/book_data.js  (window.OMNI_BOOK_DATA, 100% offline, zero CORS for file:// & http://)
@@ -13,7 +13,7 @@ import json
 import pathlib
 import re
 import sys
-from datetime import datetime
+from evidence import CHAPTER_SOURCES, FIGURE_SOURCES, REFERENCES, SGLANG, VLLM
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEXTBOOK = ROOT / "textbook"
@@ -52,14 +52,14 @@ SYSTEM_LAYERS = [
     {"id": "L0", "short": "L0 全局/对比", "title": "全局地图、因果链、十维架构对决与工程手册", "color": "#8b9ab0"},
     {"id": "L1", "short": "L1 模型与Codec", "title": "全模态模型解剖、RVQ 1920:1、Dual-AR 与 Thinker-Talker 计算特征", "color": "#3b82f6"},
     {"id": "L2", "short": "L2 vLLM-Omni栈", "title": "vLLM-Omni Stage Graph、StagePool、MRv2、Async Chunk 与 Diffusion 引擎", "color": "#a855f7"},
-    {"id": "L3", "short": "L3 SGLang-Omni栈", "title": "SGLang-Omni SPG 五元组、4 层零拷贝通信、Dual-AR 单图与全双工运行时", "color": "#06b6d4"},
+    {"id": "L3", "short": "L3 SGLang-Omni栈", "title": "SGLang-Omni SPG 五元组、按载荷与放置选路通信、Dual-AR 单图与全双工运行时", "color": "#06b6d4"},
     {"id": "L4", "short": "L4 硬件/并行/实战", "title": "Sequence Parallel、CUDA Copy-Engine vs Ascend NPU 与多硬件生产实战", "color": "#10b981"},
 ]
 
 CHAPTER_SYSTEM_META = {
     "00_总览与技术地图": {
         "layerId": "L0",
-        "role": "14 份 S/A 一手主源总目、2026 双框架演进时间线、证据分级规范与四角色阅读路线",
+        "role": "14 项核心资料与补充来源、证据类型和适用范围、章节路线",
         "upstream": [],
         "downstream": [
             "00B_全栈因果地图与单请求解剖标本",
@@ -80,12 +80,12 @@ CHAPTER_SYSTEM_META = {
             "08_SPG拓扑理论与部署决策第一性原理",
         ],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"],
-        "traceSteps": ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14"],
+        "traceSteps": ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S10K", "S11", "S12", "S13", "S14"],
         "ripple": "脱离端到端单请求标本精读源码，容易把局部吞吐当全局目标而踩入瓶颈回迁或 D2H 气泡陷阱。",
     },
     "01_全模态模型解剖与计算特征": {
         "layerId": "L1",
-        "role": "4 阶段全模态范式、VQ/RVQ 1920:1 压缩、Dual-AR vs Thinker-Talker 异构 KV 与“4 可统一 vs 2 必须差异化”边界",
+        "role": "Qwen3-Omni 音频帧率、16 组码本、Dual-AR 与 Thinker-Talker 的不同 KV 生命周期",
         "upstream": ["00_总览与技术地图", "00B_全栈因果地图与单请求解剖标本"],
         "downstream": [
             "02_vLLM-Omni演进与Stage_Graph范式",
@@ -112,7 +112,7 @@ CHAPTER_SYSTEM_META = {
     },
     "03_vLLM-Omni副本池_跨Stage传输与Session控制": {
         "layerId": "L2",
-        "role": "StagePool 无共享集合副本池、7 种 D2H2D OmniConnector、跨范式 AR→DiT Paged KV、Session 分权与 VeRL-Omni",
+        "role": "StagePool、连接器内存池、Hunyuan 两种互斥的 KV 传输、GLM 视觉先验与会话控制",
         "upstream": ["02_vLLM-Omni演进与Stage_Graph范式"],
         "downstream": [
             "04_Qwen3-Omni多阶段推理六层优化复盘",
@@ -120,8 +120,8 @@ CHAPTER_SYSTEM_META = {
             "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计",
         ],
         "causalChains": ["C1", "C4", "C8"],
-        "traceSteps": ["S2", "S5", "S10", "S13"],
-        "ripple": "脱离阶段吞吐比盲目扩下游副本会在高并发触发上游 Thinker 瓶颈回迁；强拆小 TTS 为双卡分离更会令吞吐下跌 61.7%。",
+        "traceSteps": ["S10K", "S2", "S5", "S13"],
+        "ripple": "仅扩下游可能转移瓶颈。先看各阶段的排队与服务时间，再决定副本数。",
     },
     "04_Qwen3-Omni多阶段推理六层优化复盘": {
         "layerId": "L2",
@@ -150,7 +150,7 @@ CHAPTER_SYSTEM_META = {
         "upstream": ["05_Diffusion_Runtime与Continuous_Batching"],
         "downstream": ["07_Diffusion_Sequence_Parallel与异构硬件实现", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"],
         "causalChains": ["C5"],
-        "traceSteps": ["S9", "S10", "S11"],
+        "traceSteps": ["S10", "S9"],
         "ripple": "缺失预算门控时混入 1328×1328 (6889 tok) 会令 GCD 塌缩至 1、chunk 暴涨至 17,129；且当前与 SP > 1 及 Paged KV 互斥。",
     },
     "07_Diffusion_Sequence_Parallel与异构硬件实现": {
@@ -160,11 +160,11 @@ CHAPTER_SYSTEM_META = {
         "downstream": ["12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计", "附录_全模态推理系统工程实战与推演手册"],
         "causalChains": ["C6", "C8"],
         "traceSteps": ["S11"],
-        "ripple": "Ascend 侧流用 NPU Event 等待异步 HCCL 会因语义不对称导致脏读；A5 上 AIV 模式与 Ulysses 重叠互斥；<3 MiB 小张量重叠会被 0.2 ms 启动税反噬。",
+        "ripple": "Ascend 均分时按单 peer 单块检查 3 MiB。显式分块另验头数。A5 显式 mode=3 与重叠会被该版拒绝。",
     },
     "08_SPG拓扑理论与部署决策第一性原理": {
         "layerId": "L3",
-        "role": "SPG 五元组 T=(G,π,r,q,μ)、3 大可测特征、7 种拓扑模式、CUDA MPS+IPC 权重共享与单卡 H200 18 模型全胜基准",
+        "role": "SPG 放置决策、同卡进程并发、模型权重共享白名单以及 H200 匿名对照",
         "upstream": ["00B_全栈因果地图与单请求解剖标本", "01_全模态模型解剖与计算特征"],
         "downstream": [
             "09_SGLang-Omni源码调用链与Pipeline内部机制",
@@ -173,7 +173,7 @@ CHAPTER_SYSTEM_META = {
         ],
         "causalChains": ["C2", "C3"],
         "traceSteps": ["S1", "S2", "S6"],
-        "ripple": "将“1 模块 = 1 进程”直译用于强反馈或 Host-bound (27% GPU-busy) 小模型，会白白浪费 73% SM 或付出高频跨进程同步税。",
+        "ripple": "将“1 模块 = 1 进程”直译用于强反馈或 Host-bound (27% GPU-busy) 小模型，可能增加跨进程同步。27% 是忙碌时间占比，不能推断 SM 利用率。",
     },
     "09_SGLang-Omni源码调用链与Pipeline内部机制": {
         "layerId": "L3",
@@ -189,7 +189,7 @@ CHAPTER_SYSTEM_META = {
     },
     "10_四层放置感知通信平面与Dual-AR_CUDA_Graph": {
         "layerId": "L3",
-        "role": "CommRouter 4 层零拷贝平面 (LOCAL_OBJECT / Direct IPC / 64 KiB Pooled CudaIpcRelay + stranded_slots / Mooncake P2P) 与 Dual-AR 单 CUDA Graph",
+        "role": "普通张量按放置选路、独立的 KV 页接口、池化 IPC 生命周期及 Dual-AR 捕图",
         "upstream": ["01_全模态模型解剖与计算特征", "08_SPG拓扑理论与部署决策第一性原理", "09_SGLang-Omni源码调用链与Pipeline内部机制"],
         "downstream": ["11_Full-Duplex全双工交互式运行时", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"],
         "causalChains": ["C2", "C4"],
@@ -223,7 +223,7 @@ CHAPTER_SYSTEM_META = {
     },
     "附录_全模态推理系统工程实战与推演手册": {
         "layerId": "L4",
-        "role": "场景化选型决策树与八大生产选型矩阵、六大排障 SOP、12 道硬核定量推演题与 14 份一手资料/符号总目录",
+        "role": "八个场景、六套排障流程、十二道推演题及论文与源码索引",
         "upstream": [
             "04_Qwen3-Omni多阶段推理六层优化复盘",
             "07_Diffusion_Sequence_Parallel与异构硬件实现",
@@ -232,7 +232,7 @@ CHAPTER_SYSTEM_META = {
         "downstream": [],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"],
         "traceSteps": ["S5", "S11", "S14"],
-        "ripple": "上线前忽略特性互斥矩阵（Step CB × Cache、MixFusion × SP、MPS weight_share × TP>1、Ascend A5 AIV × Ulysses）将直接诱发线上事故。",
+        "ripple": "先查模型白名单与设备条件。区分启动失败、退回普通路径、配置生效后仍需测量三种情况。",
     },
 }
 
@@ -240,11 +240,11 @@ CAUSAL_CHAINS = [
     {
         "id": "C1",
         "title": "Codec 1920:1 & 3.6× 音频膨胀 → Async Chunk / Async Output / StagePool 副本回迁",
-        "topConstraint": "输出 24 kHz 音频经 12.5 Hz RVQ (1920:1) 压缩后仍比文本多 3.6× tokens（Qwen3-Omni 545.4 vs 150.9），导致 Talker 吞噬 >70%–80% 总延迟",
+        "topConstraint": "Qwen3-Omni 视频样本输出 545.4 个音频步与 150.9 个文本 token。音频步长影响解码负载。",
         "modelMechanism": "Thinker (30B-A3B) 输出文本语义锚点 + 中间层 hidden states；Talker (3B-A0.3B) + 5L MTP 逐帧合成多层 RVQ 码本",
         "engineMechanism": "vLLM-Omni 启用 Async Chunk (首块 4 帧 / 稳态 25 帧) + Async Output + 下游 StagePool 扩容（须匹配上游 Thinker 产能）",
         "lowLevelMechanism": "NativeOutputWorker 环形槽将 Talker 步间 GPU 气泡从 ~2.8 ms 压至 ~41 µs (~68×)，Chunk 0 后 O(1) embed.decode 交接",
-        "rippleFailure": "关闭 async_chunk 使 2×H100 C=32 TTFT 恶化 6.74× (507.8→3420.1 ms)；仅扩下游副本不扩 Thinker 会在 3×H100 C=32 令 RTF 反升至 0.732",
+        "rippleFailure": "Fixed-Len 的 2×H100 C=32 关闭分块后 TTFT 由 507.8 升至 3420.1 ms。另测 3 卡扩副本后 RTF 为 0.732。",
         "chapters": [
             "01_全模态模型解剖与计算特征",
             "04_Qwen3-Omni多阶段推理六层优化复盘",
@@ -253,12 +253,12 @@ CAUSAL_CHAINS = [
     },
     {
         "id": "C2",
-        "title": "轻量声学 27% GPU 忙 → 同卡 MPS+IPC 权重共享 & Dual-AR 单图",
+        "title": "轻量声学模型的发射开销 → 同卡复制与图捕获",
         "topConstraint": "轻量声学模型（1.7B Talker / 400M Fast AR）单步发射 155 个 µs 级核函数，c=16 下 GPU 仅忙碌 27% (7.2 / 26.9 ms)",
         "modelMechanism": "Qwen3-TTS 1.7B / CosyVoice3 0.5B 常驻状态小；Fish Audio S2 Pro 每帧 Slow AR 嵌套 9 步 Fast AR (Static KV 固定长 11)",
         "engineMechanism": "SGLang-Omni SPG 判定 Host-bound + 小状态 → 同卡多副本复制 (replica_devices: [0,0])；PR #153 合并 Slow+Sampling+Fast 9 步进单 CUDA Graph",
-        "lowLevelMechanism": "CUDA MPS + CUDA IPC 只读权重共享 (H200 3 副本 1.60×/2.05×)；Deferred Capture + Persistent Buffers + Greedy argmax (55.6→88→126 tok/s)",
-        "rippleFailure": "单实例硬撑并发只能吃 27% SM；Fast AR 留在 CUDA Graph 外或保留 torch.multinomial 流同步直接令吞吐腰斩",
+        "lowLevelMechanism": "MPS 允许并发。IPC 权重共享另查架构白名单。Fish S2 Pro 主干从 eager 55.6 到单图 88，再加全编译至 126 tok/s。",
+        "rippleFailure": "27% 是 Qwen3-TTS C=16 的忙碌时间比例。扩副本前还需核对显存、串行工作和调度开销。",
         "chapters": [
             "08_SPG拓扑理论与部署决策第一性原理",
             "10_四层放置感知通信平面与Dual-AR_CUDA_Graph",
@@ -270,7 +270,7 @@ CAUSAL_CHAINS = [
         "topConstraint": "Talker ↔ Code Predictor 存在每 80 ms 一拍的强反馈，按“1 模块 = 1 进程”直译会爆发高频跨进程序列化与上下文抢占税",
         "modelMechanism": "每帧须等声学残差补全聚合后才能启动下一帧；单卡共置时 Code2Wav 亦需避免独立进程 CUDA Context 时间片抢占",
         "engineMechanism": "SGLang-Omni 明确反对架构直译，将强反馈融合进单 Stage (talker_ar)，并将 code2wav 编组进 talker 同进程",
-        "lowLevelMechanism": "FeedbackARModelRunner 3-Hook (write_buffers/extract_output/prefill_forward) + priority CUDA stream；vLLM-Omni 单卡融合 Qwen3-TTS 胜双卡分离 2.61×",
+        "lowLevelMechanism": "QwenTalkerModelRunner 在阶段内处理反馈。共置时可在同进程用优先级流调度 Code2Wav。",
         "rippleFailure": "强拆强反馈模块每生成 1 帧就付跨进程同步税；将 Qwen3-TTS 拆为双卡分离多耗 2× GPU 却令 C=64 吞吐暴跌 61.7%",
         "chapters": [
             "08_SPG拓扑理论与部署决策第一性原理",
@@ -279,11 +279,11 @@ CAUSAL_CHAINS = [
     },
     {
         "id": "C4",
-        "title": "跨阶段异构大张量 → 4 层零拷贝 (stranded_slots + Control-before-wait) & AR→DiT Paged KV",
+        "title": "先识别载荷，再按部署选路 · 普通张量、分页 KV 与离散先验",
         "topConstraint": "Hidden States、音频码本、AR→DiT 分页 KV 与 Latents 频繁跨越进程/卡/节点边界，拷贝与并发槽位生命周期决定延迟与安全",
-        "modelMechanism": "理解→生成需传递完整连续上下文表征（HunyuanImage-3.0 AR→DiT Paged KV 或 Thinker→Talker 连续 hidden states）",
-        "engineMechanism": "SGLang-Omni CommRouter 自动分级 4 层零拷贝；vLLM-Omni 以 7 种 D2H2D Connector 与专用 Omni KV Transfer Manager 承载跨范式 KV",
-        "lowLevelMechanism": "CudaIpcRelay 64 KiB 连续槽 + stranded_slots 保守防 GPU UAF + Control-before-wait ACK + transfer_kv_per_layer_mla；HunyuanImage-3.0 KV 直落 Diffusion 块池",
+        "modelMechanism": "HunyuanImage 可导入 AR KV，GLM-Image 传视觉先验 ID，Thinker 传嵌入等中间表示。",
+        "engineMechanism": "vLLM 的整包传输与原生分页导入分开。SGLang 普通载荷可按放置回退，分页 KV 限同 TP 的 CUDA IPC。",
+        "lowLevelMechanism": "普通池化 IPC 在设备侧复制，超时可隔离槽位。分页 KV 独立注册页池并保留租约。",
         "rippleFailure": "跳过 Control-before-wait 会在信用制 RDMA 触发死锁；超期激进复用 IPC 槽位引发跨进程 GPU UAF 内存踩踏",
         "chapters": [
             "03_vLLM-Omni副本池_跨Stage传输与Session控制",
@@ -296,7 +296,7 @@ CAUSAL_CHAINS = [
         "topConstraint": "生产环境多分辨率生图请求按尺寸分桶导致 14 s+ FIFO 队头阻塞，直接补零对齐浪费 16.7%–31.25% Token-wise 算力",
         "modelMechanism": "DiT 中 Linear/MLP/Norm 为 Token-wise 可跨图共享大 GEMM，仅 Joint Attention 要求严格样本内隔离并保留逐请求 2D RoPE",
         "engineMechanism": "StepScheduler 支持异总步/异 step_index 在去噪步边界动态插队；MixFusion 对展平 token 数求 GCD 堆叠为 [N_chunks, C, D]",
-        "lowLevelMechanism": "fits_chunk_budget (C>=256, N<=128) 拒绝 1328² (6889 tok) 互质崩塌；Attention 按后端能力自动路由 CUDA Varlen / Ascend 分桶 / PR #11865 快路径",
+        "lowLevelMechanism": "联合块长下限取最大，块数上限取最小。加入 6889 tokens 的示例使 GCD 降为 1，当前批拒绝。",
         "rippleFailure": "无预算门控混入 1328² 会令 GCD 塌缩至 1、chunk 暴涨至 17,129；无 MixFusion 时 H200 中位等待飙至 14.33 s (vs 0.63 s)",
         "chapters": [
             "05_Diffusion_Runtime与Continuous_Batching",
@@ -310,7 +310,7 @@ CAUSAL_CHAINS = [
         "modelMechanism": "总序列并行度 sp_size = U × R × A，通过非侵入 _sp_plan 钩子在模块边界透明切分并叠加 Cache-DiT (1536² Ulysses2+CFG2 提速 2.87× / 4.54×)",
         "engineMechanism": "4 种 SP 拓扑（Strict Ulysses/UAA、Ring、Hybrid USP、2D Ulysses×AllGather-KV）与 AttentionImpl 正交解耦",
         "lowLevelMechanism": "CUDA 用 CEOverlapUlysses 零 SM cuStreamWriteValue32/WaitValue32 DMA；Ascend NPU 用 Triton-Ascend/NPUSHMEM 或侧流异步 HCCL (NPU Event + Work.wait() 非对称同步 + [2,10,2])",
-        "rippleFailure": "Ascend 误用流事件等异步 HCCL 引发静默数据竞态；A5 混用 AIV (mode=3) 与重叠直接冲突；<3 MiB 强切被 0.2 ms 启动税反噬",
+        "rippleFailure": "均分时每 peer 单块不足 3 MiB 不走此重叠分支。A5 显式 mode=3 加重叠在此版被拒绝。",
         "chapters": [
             "07_Diffusion_Sequence_Parallel与异构硬件实现",
         ],
@@ -321,7 +321,7 @@ CAUSAL_CHAINS = [
         "topConstraint": "全双工对话中模型生成、网络发出与客户端真实播放存在三重时间漂移，简单清队列拦不住在途 chunk 且有环反馈易死锁",
         "modelMechanism": "统一 /v1/realtime 承载 Native Full-Duplex (MiniCPM-o 4.5)、Turn-Based (Qwen3-Omni+VAD) 与 Cascaded (ASR→LLM→TTS+ForcedAligner)",
         "engineMechanism": "Graph → Persistent Session → SPG 全链路绑定 response_id 实施在途过滤，并按客户端已播时长执行 3 级历史截断提交",
-        "lowLevelMechanism": "cancel(response_id) 路由拦截 + Qwen3-ForcedAligner-0.6B → ASR → 粗粒度 3 级对齐 + 播放进度边 drop-oldest 非阻塞语义",
+        "lowLevelMechanism": "内部取消按回复过滤。客户端 conversation.item.truncate 用 event_id、item_id、content_index、audio_end_ms。级联历史按可用证据回退。",
         "rippleFailure": "无 response_id 穿透会漏放旧回复音频串音；反馈边用阻塞队列立即触发有环图死锁；按生成文本写历史造成多轮上下文幻觉",
         "chapters": [
             "11_Full-Duplex全双工交互式运行时",
@@ -331,9 +331,9 @@ CAUSAL_CHAINS = [
         "id": "C8",
         "title": "广度生态 vs 极简单卡密度 → OmniPlatform/VeRL/单副本摘除 vs 四层栈/波次级联失败",
         "topConstraint": "生产落地必须在多芯片异构/多模态 RL/局部容错广度与 NVIDIA 单卡极致密度/四层极简运行时之间做深层权衡",
-        "modelMechanism": "vLLM-Omni 覆盖 79 模型线 + 5 大芯片 + VeRL-Omni；SGLang-Omni 聚焦四层极简栈与单卡 H200 18/18 全胜",
+        "modelMechanism": "技术报告列出 79 条模型线。SPG 官方单 H200 比较覆盖 18 款模型，竞品匿名，不能得出两套框架的胜率。",
         "engineMechanism": "vLLM-Omni 用 OmniPlatform 插件 + StagePool 单副本 evict_replica 摘除 + VeRL-Omni 窄控制面；SGLang-Omni 用 MultiProcessPipelineRunner 波次启停",
-        "lowLevelMechanism": "vLLM Level-1 CPU 卸载 Sleep/Wake + 原地 logprob 重初始化；SGLang 5 s 巡检 + fail_runtime() 整管线级联停服 + 1 GiB 流积压整条驱逐 (HTTP 503)",
+        "lowLevelMechanism": "vLLM 可用 Sleep/Wake 做权重卸载。SGLang 积压时驱逐整流，语音 SSE 已启动时走流内错误。",
         "rippleFailure": "忽视 SGLang-Omni 无单进程故障隔离而不做网关级多实例冗余会致单子进程打挂整实例；误跨异构口径裸比 Benchmark 必得失真选型",
         "chapters": [
             "02_vLLM-Omni演进与Stage_Graph范式",
@@ -389,10 +389,10 @@ TRACE_STEPS = [
             "component": "Coordinator (SessionGraphRunner)",
             "symbol": "Coordinator: max_in_flight / replica_bindings (β_a) / generation",
             "dataFlow": "校验 max_in_flight 准入，为请求固化全生命周期副本绑定 β_a 并递增单调 generation 代数守卫防 ID 复用串扰",
-            "detail": "支持同卡多副本 (CUDA MPS + IPC 权重共享) 与跨卡副本无缝路由；单请求出错触发 Fail-fast 并通过 ZMQ PUB/SUB 广播 Abort。",
-            "metric": "同卡 3 副本 Qwen3-TTS 1.60× / CosyVoice3 2.05× [B]",
+            "detail": "允许同卡多副本。MPS 管理并发，独立的 IPC 权重共享仅对已支持的模型生效。",
+            "metric": "SPG 博客单 H200、Qwen3-TTS、C=96，三副本流式吞吐为单副本的 1.60× [B]",
         },
-        "keyDifference": "vLLM-Omni 的 StagePool 支持单副本故障摘除 (evict_replica) 隔离影响；SGLang-Omni 的逻辑 Process 非故障隔离边界，单子进程死亡级联关闭整管线。",
+        "keyDifference": "vLLM-Omni 的 StagePool 在非共享且仍有活副本时可局部摘除 (evict_replica) 隔离影响；SGLang-Omni 的逻辑 Process 非故障隔离边界，单子进程死亡级联关闭整管线。",
     },
     {
         "id": "S3",
@@ -408,7 +408,7 @@ TRACE_STEPS = [
             "symbol": "AuT (650M) + SigLIP2 (540M) -> Stage 0 Thinker 输入嵌入",
             "dataFlow": "5 秒 80,000 采样点经 AuT (16 kHz, 1280:1) 压缩为 63 帧 12.5 Hz 连续特征，与文本/视觉 token 拼接入 Thinker",
             "detail": "参考音频编码利用 blake2b 摘要引导副本缓存亲和；Stage 0 开启 enable_prefix_caching 复用 KV 与 hidden rows。",
-            "metric": "输入 AuT 1280:1 时间压缩（区别于输出 EnCodec 24 kHz / 1920:1），Audio/Visual 位置保留中间层 hidden [B]",
+            "metric": "输入 AuT 每帧约 1280 个采样点，输出 Code2Wav 每帧 1920 个采样点 [B]",
         },
         "sglang": {
             "component": "Encoder Stage + SimpleScheduler",
@@ -456,8 +456,8 @@ TRACE_STEPS = [
         "vllm": {
             "component": "OmniRunnerDataPlane + OmniConnectorBase",
             "symbol": "OmniAsyncOutput + NativeOutputWorker -> put/get(req_stage_chunk)",
-            "dataFlow": "环形槽异步 D2H 拷贝并通过 7 种 D2H2D Connector（SHM / Mooncake / Mori / NIXL / Yuanrong）发往下游，唤醒 WAITING_FOR_CHUNK",
-            "detail": "Async Output 将连续 Talker 步间 GPU 气泡从 ~2.8 ms 压缩 68× 至 ~41 µs；直接 D2D 仍在路线图中。",
+            "dataFlow": "语音 SHM 示例由环形槽异步 D2H 交接。其他 KV 传输需另核对设备池和连接器。",
+            "detail": "优化博客图 5 记录局部步间气泡，图 7–9 记录并发扫频。两者统计范围不同。",
             "metric": "气泡 ~2.8 ms → ~41 µs；c=64 吞吐 9.30 → 11.3 req/s [B]",
         },
         "sglang": {
@@ -465,9 +465,9 @@ TRACE_STEPS = [
             "symbol": "LOCAL_OBJECT -> Direct CUDA IPC -> Pooled CudaIpcRelay (64 KiB) -> MooncakeRelay",
             "dataFlow": "按放置自动选路：同进程零拷贝引用、同卡 Direct IPC、跨卡 64 KiB 连续槽 + interprocess Event、<=16 KiB 聚包 StreamChunkBatchMessage、跨机 P2PHANDSHAKE RDMA Read",
             "detail": "严守 Control-before-wait（先发 ZMQ DataReady 再等 ACK）；超时/取消触发 stranded_slots 保守不回收防 GPU UAF。",
-            "metric": "同机全路径 GPU 直传零 D2H2D 中转 [A][B]",
+            "metric": "普通池化 IPC 有设备侧复制，P2P 不可达时普通消息可经 SHM [A]",
         },
-        "keyDifference": "这是两大引擎最核心的数据面代差：vLLM-Omni 目前 7 后端均为 D2H2D 但原生覆盖 Ascend NPU/Intel XPU；SGLang-Omni 已落地 4 层零拷贝 GPU IPC 与防 UAF 槽位管理。",
+        "keyDifference": "先查数据类型和部署。Mooncake TE 可用 CUDA 池。同机 IPC 可以避免 Host 中转，仍可能发生设备侧拷贝。",
     },
     {
         "id": "S6",
@@ -477,22 +477,22 @@ TRACE_STEPS = [
         "chapterId": "10_四层放置感知通信平面与Dual-AR_CUDA_Graph",
         "chapters": ["01_全模态模型解剖与计算特征", "04_Qwen3-Omni多阶段推理六层优化复盘", "08_SPG拓扑理论与部署决策第一性原理", "10_四层放置感知通信平面与Dual-AR_CUDA_Graph"],
         "causalChains": ["C1", "C2", "C3"],
-        "tensorShape": "Qwen3-Omni 8/16 层 RVQ (5L MTP) | Fish S2 Pro 10 Codebook (9 步 Static KV 长 11)",
+        "tensorShape": "Qwen3-Omni Instruct · 每帧 1 + 15 组码本，MTP 网络 5 层",
         "vllm": {
             "component": "Talker AR Worker (recompute_preemption='fail')",
             "symbol": "外层 CUDAGraphWrapper + 内层 Predictor torch.compile(epilogue_fusion=False)",
-            "dataFlow": "接收上游增量嵌入后按 Paged KV 预测 Layer 0，内层 5L MTP 用 re-prefill + SDPA + 原生 GQA 补全残差层；依赖 reserved_blocks 防抢占崩溃",
+            "dataFlow": "Talker 侧投影后预测第 0 组，5 层 MTP 补 15 组。KV 预留降低抢占风险，无法重算时请求报错。",
             "detail": "CUDA 上内层 Predictor 默认关闭独立 CUDA Graph 防与外图冲突，并强制 RMSNorm/RoPE fp32 守住音质。",
             "metric": "热路径重写后长上下文 E2EL 21.28 → 7.37 s (-65.4%) [B]",
         },
         "sglang": {
-            "component": "FeedbackARModelRunner + Dual-AR Single CUDA Graph",
-            "symbol": "FeedbackStrategy (write_buffers/extract_output/prefill_forward) + init_device_graphs()",
-            "dataFlow": "强反馈 Talker+Predictor 融合为 talker_ar 单 Stage；Dual-AR 将 Slow AR + Greedy Sampling + Fast AR 9 步统一录进单个 CUDA Graph",
-            "detail": "Deferred Graph Capture + 预分配 Persistent Buffers (_vq_codes/_output_codes) + 共享 global_graph_memory_pool。",
+            "component": "QwenTalkerModelRunner",
+            "symbol": "QwenTalkerModelRunner · talker_ar",
+            "dataFlow": "Qwen3-Omni 的 Talker 与预测器在同一阶段内逐帧反馈，独立保持解码状态。",
+            "detail": "另一个模型 Fish S2 Pro 使用 FishS2ProModelRunner。语义采样与残差 argmax 分开处理。",
             "metric": "S2 Pro Backbone 55.6 → 88 (单图) → 126 tok/s (Full compile) [B]",
         },
-        "keyDifference": "vLLM-Omni 采用“外层 CUDA Graph + 内层 torch.compile”避开双图冲突；SGLang-Omni 在 Dual-AR 上走得更激进，用延迟捕图与持久地址把整拍 Slow+Fast 压入单个 CUDA Graph。",
+        "keyDifference": "两侧都避免逐码本跨进程交接。Fish S2 Pro 的单图消融不能代替 Qwen3-Omni 的实测。",
     },
     {
         "id": "S7",
@@ -507,14 +507,14 @@ TRACE_STEPS = [
             "component": "Generation Worker (Code2Wav)",
             "symbol": "CUDAGraphDecoderWrapper + precompute_snake_caches() + seq_token_counts",
             "dataFlow": "按 (batch, num_quantizers, frames) 形状桶捕获 ConvNet 声码器 CUDA Graph，批量 pad 解码后裁剪左上下文输出音频块",
-            "detail": "显存仅占 0.06；同卡副副本通过 _code2wav_secondary_limit 动态分流；ROCm 上强制 enforce_eager 规避 MIOpen 录图限制。",
+            "detail": "CUDA 的默认部署文件设置 gpu_memory_utilization=0.06，这是预算参数。ROCm 的执行模式读取平台覆盖。",
             "metric": "c=1 TTFP 3456 → 121 ms (-96.5%, L4) / 129 ms (-96.3%, L5)；c=64 TTFP 5884 → 631 ms [B]",
         },
         "sglang": {
             "component": "Code2WavScheduler + StreamQueue",
-            "symbol": "new_request -> stream_chunk -> stream_done + ZMQ 双帧零拷贝",
+            "symbol": "new_request → stream_chunk → stream_done · ZMQ 双帧发送",
             "dataFlow": "三消息状态机增量吐出 24 kHz PCM；单卡部署常置于 talker 同进程 priority CUDA stream 避免上下文抢占",
-            "detail": "大音频 bytes >= zmq.COPY_THRESHOLD 走 send_multipart copy=False 双帧透传；Coordinator 全局 1 GiB 积压上限触发整条最久空闲流驱逐 (HTTP 503)，绝不丢单块。",
+            "detail": "大音频发送端可指定 copy=False。积压按整流驱逐，响应前可返回 503，语音 SSE 已开始则发流内错误。",
             "metric": "Qwen3-TTS CustomVoice p95 TTFA 0.03 s [B]",
         },
         "keyDifference": "vLLM-Omni 通过形状桶 CUDA Graph 与可配置 chunk ramp 压榨高并发声码吞吐；SGLang-Omni 用 priority CUDA stream 同进程分组与 1 GiB 整流驱逐守护音流完整度。",
@@ -565,34 +565,64 @@ TRACE_STEPS = [
             "symbol": "UMMAdapter (start / advance / usage / close)",
             "dataFlow": "当前以 AR Omni/TTS/ASR 与 UMM 交替理解-生成编排为主，未内置专用 DiT Step-Level 去噪步动态插队调度器",
             "detail": "可通过单实例 Stage 的 http_routes Unix Socket 零 import 挂载外部原生生成服务。",
-            "metric": "非当前核心赛道；Diffusion 步级调度为 vLLM-Omni 绝对主场 [B]",
+            "metric": "此处说明编排能力，未进行同条件步级对照 [U]",
         },
-        "keyDifference": "vLLM-Omni 构建了 38 条扩散模型线的完整 Request/Step Continuous Batching；SGLang-Omni 当前专注 AR/Speech/UMM 与全双工赛道。",
+        "keyDifference": "逐去噪步批处理与跨阶段交替派发处在不同调度层级。",
     },
     {
         "id": "S10",
-        "phase": "跨范式 Paged KV 与切块",
-        "title": "AR→DiT Paged KV 直落与 MixFusion GCD 零填充切块",
+        "phase": "混合分辨率切块",
+        "title": "Qwen-Image · FIFO 准入与一维 GCD 切块",
         "layerId": "L2",
         "chapterId": "06_MixFusion混合分辨率批处理原理与实测",
-        "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "06_MixFusion混合分辨率批处理原理与实测"],
-        "causalChains": ["C4", "C5"],
-        "tensorShape": "HunyuanImage-3.0 Paged KV | MixFusion [10, 1024, D] (A:4096 + B:3072 + C:3072)",
+        "chapters": ["05_Diffusion_Runtime与Continuous_Batching", "06_MixFusion混合分辨率批处理原理与实测"],
+        "causalChains": ["C5"],
+        "tensorShape": "MixFusion [10, 1024, D] (4096 + 3072 + 3072)",
         "vllm": {
-            "component": "Omni KV Transfer Manager + MixFusion Planner",
-            "symbol": "diffusion_kv_metadata / fits_chunk_budget(C>=256, N<=128) / PackedExecutionPlan",
-            "dataFlow": "AR 块表提取 KV 直落目标 Diffusion Paged KV；MixFusion 对混合分辨率图像 token 数求 GCD 堆叠为规则 3D 张量，经 3 路后端自适应 Attention 隔离",
-            "detail": "遇 1328² (6889 tok 互质) 触发预算门控拒绝；CUDA 走 Varlen cu_seqlens，Ascend 910B1 走图长分桶 + PR #11865 同尺寸快路径。",
-            "metric": "H200 4 图单步 -13.7%，中位等待 14.33→0.63 s，PSNR 30.11 dB [B]",
+            "component": "StepScheduler + MixFusion Planner",
+            "symbol": "fits_chunk_budget → PackedExecutionPlan",
+            "dataFlow": "对整批图像 token 长度求 GCD。块长不低于各下限的最大值，按图数加权的总块数不超过各上限的最小值。",
+            "detail": "新图 1328² 使当前示例 GCD 变成 1。启用分页调度 KV 会报错。SP 或并行 CFG 阻止打包。",
+            "metric": "四图 H200 单步 −13.7%。另一个 12 请求追踪中位等待 14.33→0.63 s [B]",
         },
         "sglang": {
-            "component": "Paged KV IPC 直传 (EPD)",
-            "symbol": "CudaIpcRelay.register_kv_pool + sgl_kernel.transfer_kv_per_layer_mla",
-            "dataFlow": "在同机兼容 KV 布局的 EPD 分离下，各 Prefill rank 经 CUDA IPC 零中转将分页 KV shard 直传至对应 Decode rank",
-            "detail": "同机 AR Prefill→Decode 分页 KV 传输已达零拷贝 D2D，但暂未覆盖跨范式 DiT Diffusion Paged KV 或 MixFusion。",
-            "metric": "同机 AR EPD 分页 KV 零中转直传 [A][B]",
+            "component": "未对照此混分路径",
+            "symbol": "不适用",
+            "dataFlow": "此例针对 vLLM-Omni 的 Qwen-Image 适配。",
+            "detail": "不以另一种载荷或模型的基准填补缺失值。",
+            "metric": "未提供同配置测量 [U]",
         },
-        "keyDifference": "vLLM-Omni 率先打通跨范式 AR→DiT Paged KV 与混合分辨率 MixFusion；SGLang-Omni 则在同机 AR 分页 KV 传输上实现了无 Host 中转的 CUDA IPC 直写。",
+        "keyDifference": "这里追踪的是 Qwen-Image 混分请求。原生分页导入和序列并行请另选路径。",
+    },
+    {
+        "id": "S10K",
+        "phase": "原生页导入",
+        "title": "HunyuanImage · AR → DiT",
+        "layerId": "L3",
+        "tensorShape": "KV 页与连接器元数据",
+        "chapters": [
+            "03_vLLM-Omni副本池_跨Stage传输与Session控制",
+            "10_四层放置感知通信平面与Dual-AR_CUDA_Graph"
+        ],
+        "vllm": {
+            "component": "MooncakeConnector · 原生路径",
+            "symbol": "kv_transfer_config + paged_scheduler",
+            "dataFlow": "AR 生产端发布 KV 传输信息。目标端按请求保留页，连接器导入后再执行 DiT。",
+            "detail": "示例为 TCP，每副本 TP=2。旧版 omni_kv_config 收发和 MixFusion 都不能叠加到此路径。",
+            "metric": "配置与入口校验 [A]，未在此处测量传输耗时"
+        },
+        "sglang": {
+            "component": "不同 API 对照 · 同机 EPD",
+            "symbol": "send_kv_pages",
+            "dataFlow": "注册 KV 页池，检查 CUDA IPC 和两端 TP 相同，再通过页索引与租约传递。",
+            "detail": "跨机与非 IPC 选路会被该接口拒绝。普通张量槽池是另一条路径。",
+            "metric": "未对照相同模型和硬件 [U]"
+        },
+        "keyDifference": "左侧为跨模型阶段 KV 导入，右侧为独立的同机页传输契约。",
+        "chapterId": "03_vLLM-Omni副本池_跨Stage传输与Session控制",
+        "causalChains": [
+            "C4"
+        ]
     },
     {
         "id": "S11",
@@ -607,17 +637,17 @@ TRACE_STEPS = [
             "component": "ParallelAttentionStrategy + OmniPlatform (5 硬件)",
             "symbol": "CEOverlapUlysses (cuStreamWriteValue32) vs NPUOverlapUlysses (NPU Event + Work.wait())",
             "dataFlow": "CUDA 用 Copy-Engine DMA 零 SM 重叠 + Ring CE 双缓冲；Ascend NPU 用 Triton-Ascend/NPUSHMEM 或侧流异步 HCCL + 异构头分块 [2,10,2]",
-            "detail": "支持 Strict Ulysses/UAA、Ring、USP 与 2D Ulysses×AllGather-KV；Ascend <3 MiB 跳过均分重叠，A5 须设 hccl_expansion_mode=2 (AICPU)。",
+            "detail": "严格纯 Ulysses 下，Ascend 均分按每 peer 单块检查 3 MiB。显式分块验头数。A5 建议 mode=2，显式 mode=3 与重叠会被拒绝。",
             "metric": "4×H100 Qwen-Image 1536² Ulysses2+CFG2 提速 2.87× (加 Cache-DiT 4.54×) [B]",
         },
         "sglang": {
             "component": "NVIDIA CUDA 深度特化栈",
             "symbol": "CUDA MPS + CUDA IPC + sgl_kernel + Mooncake P2P",
-            "dataFlow": "将全部底层优化聚焦于 NVIDIA GPU 单卡极致密度与多卡 NVLink/RDMA 通信",
-            "detail": "跨节点 Mooncake 在非 CUDA-alike GPU 平台仍抛 NotImplementedError，当前无 Ascend NPU/Intel XPU 对等栈。",
-            "metric": "5 硬件生态广度由 vLLM-Omni 领先 [A][B]",
+            "dataFlow": "这里以 CUDA 为例，区分同卡 IPC、同机跨卡和跨机传输",
+            "detail": "该仓库还提供 NPU、MUSA、ROCm、XPU 等平台模块。对特定模型逐项验证算子和传输支持。",
+            "metric": "未对照上述扩散模型 [U]",
         },
-        "keyDifference": "vLLM-Omni 的 OmniPlatform 深入适配 5 大芯片并精细处理 Ascend 非对称同步与启动税；SGLang-Omni 专注把 NVIDIA CUDA 栈做到极致。",
+        "keyDifference": "仅对照所述实现条件，不据模型支持清单推定性能。",
     },
     {
         "id": "S12",
@@ -642,7 +672,7 @@ TRACE_STEPS = [
             "detail": "支持外挂异步工具/深度推理节点 (call/result) 不阻塞主对话；完整接入 Full-Duplex-Bench 实证评估。",
             "metric": "单卡 H200 实时容量: Native=8 / Turn-Based=2 / Cascade≥16 [B]",
         },
-        "keyDifference": "vLLM-Omni 的 Session 抽象偏向跨模态广度（兼顾世界模型与 VLA 机器人）；SGLang-Omni 则把实时语音全双工交互的工程闭环做到生产级完备。",
+        "keyDifference": "两侧会话协议与公开评测覆盖不同，应按客户端行为逐项对齐。",
     },
     {
         "id": "S13",
@@ -652,7 +682,7 @@ TRACE_STEPS = [
         "chapterId": "11_Full-Duplex全双工交互式运行时",
         "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "11_Full-Duplex全双工交互式运行时"],
         "causalChains": ["C7"],
-        "tensorShape": "cancel(response_id) 控制边 + drop-oldest 播放进度反馈边",
+        "tensorShape": "内部取消过滤 + 客户端 conversation.item.truncate",
         "vllm": {
             "component": "Epoch / Turn Fences",
             "symbol": "Epoch-Turn Fences + Duplex 3-Tier Codec",
@@ -662,37 +692,37 @@ TRACE_STEPS = [
         },
         "sglang": {
             "component": "response_id 穿透 + drop-oldest 反馈边",
-            "symbol": "cancel(response_id) + drop-oldest bounded feedback edge",
+            "symbol": "response.cancel / conversation.item.truncate",
             "dataFlow": "计算/路由/播放全链路绑定 response_id，广播取消后路由层直弃在途已出队 chunk；播放进度回传边显式设 drop-oldest 永不阻塞生产者",
-            "detail": "破除有环播放反馈图背压死锁；级联服务端推流限速领先播放约 1 s 平衡抗抖动与打断浪费。",
+            "detail": "发送窗口约提前 1 秒，未限制已生成但尚未发送的音频量。",
             "metric": "Cascade 停止延迟 0.17 s (vs Native 1.61 s) [B]",
         },
         "keyDifference": "SGLang-Omni 对“在途已出队 chunk 击穿打断”和“有环进度反馈边反压死锁”两大隐藏并发 Bug 给出了显式协议级解法。",
     },
     {
         "id": "S14",
-        "phase": "播放感知提交与训推闭环",
-        "title": "3 级播放感知历史提交与多模态 RL 训推协同",
-        "layerId": "L4",
-        "chapterId": "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计",
+        "phase": "播放前缀校准",
+        "title": "按已播放范围更新历史",
+        "layerId": "L3",
+        "chapterId": "11_Full-Duplex全双工交互式运行时",
         "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "11_Full-Duplex全双工交互式运行时", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计", "附录_全模态推理系统工程实战与推演手册"],
         "causalChains": ["C7", "C8"],
-        "tensorShape": "Played-Time -> 词级对齐历史前缀 | VeRL-Omni Level-1 Sleep/Wake",
+        "tensorShape": "item_id + content_index + audio_end_ms → 已播前缀",
         "vllm": {
-            "component": "VeRL-Omni RL Rollout Control Plane",
-            "symbol": "Collective RPC / Diffusion LoRA 热插拔 / Level-1 Sleep-Wake / Custom Pipeline Re-init",
-            "dataFlow": "作为多模态 Rollout Engine 接入 FlowGRPO / Omni-PPO / DPO，免销毁原地切换 logprob 流水线并支持权重同步与 CPU 卸载",
-            "detail": "生产训推共存推荐已稳定验证的 Level-1 CPU 权重卸载 Sleep/Wake；覆盖 79 条模型线与 5 大芯片。",
-            "metric": "79 模型线 + VeRL-Omni RL 原生闭环 [B]",
+            "component": "Duplex 会话的播放确认",
+            "symbol": "playback_commit_policy=ack_only",
+            "dataFlow": "Qwen3-Omni 可选择速率估计或 ASR 前缀匹配，二者默认关闭并互斥。",
+            "detail": "MiniCPM 自动回复另有中断与 KV 回滚处理，依赖模型和会话配置。",
+            "metric": "未在表 14 报告同条件的打断评测 [U]",
         },
         "sglang": {
             "component": "3-Tier Playback-Aware History Commit",
             "symbol": "Tier 1 Qwen3-ForcedAligner-0.6B -> Tier 2 ASR 口语单位匹配 -> Tier 3 句边界回退",
-            "dataFlow": "依据客户端上报 response_id + played time 精确截断“用户真正听到的文本前缀”写入对话历史，绝不把未播放的已生成文本当既成事实",
-            "detail": "明确区分“截断文本历史”≠“回滚原生全双工 KV 状态”；级联路径漏读率低至 0.4%、事实依据分 87.2。",
-            "metric": "Cascade 事实依据 87.2 / 漏读率 0.4% [B]",
+            "dataFlow": "截断事件由 item_id、content_index、audio_end_ms 定位。级联按对齐、ASR 和句界回退。",
+            "detail": "文本前缀校准与原生 KV 回滚是不同操作。",
+            "metric": "27B 级联的评判模型依据分 87.2%，漏读率 0.4%，均非业务 SLA [B]",
         },
-        "keyDifference": "演进终局呈现清晰互补：vLLM-Omni 补齐了 RL 训推一体与物理世界/扩散生态，SGLang-Omni 闭环了以用户真实听觉为准绳的全双工交互语义。",
+        "keyDifference": "区分已生成、已送达与已播放，分别验收迟到分片、历史前缀及模型状态。",
     },
 ]
 
@@ -710,45 +740,45 @@ GLOSSARY = [
     {"key": "mrv2", "term": "MRv2", "aliases": ["Model Runner V2", "OmniARModelRunner"], "fullName": "vLLM-Omni Model Runner Version 2", "definition": "将每请求采样/生成状态常驻 GPU、支持辅助张量 FULL CUDA Graph 与异步 D2H 的新一代执行器；2026-12 主干已全面转正并移除旧 V1 Runner。", "formula": "2×H200 C=32: TTFP -53.0%, RTF 2.00× vs V1", "category": "vLLM-Omni 执行器", "framework": "vLLM-Omni", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"key": "async_chunk", "term": "Async Chunk", "aliases": ["async_chunk", "_prewarm_async_chunk_stages"], "fullName": "Cross-Stage Asynchronous Chunk Streaming", "definition": "打破多阶段全量屏障同步的流水线机制：请求到达时即向下游预热占位 (WAITING_FOR_CHUNK)，上游逐 token/分块增量投递数据面。", "formula": "首块 4 帧 (或 ramp [1,2,4,8,16,25]) + 稳态 25 帧 + 左上下文 25 帧", "category": "vLLM-Omni 优化", "framework": "vLLM-Omni", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"key": "waiting_for_chunk", "term": "WAITING_FOR_CHUNK", "aliases": ["OmniSchedulingCoordinator"], "fullName": "Async Chunk Placeholder Request Status", "definition": "下游 Stage 预热占位请求的调度状态：在数据面尚未送达下一分片前暂停占用计算槽位，收到 Connector 输出即刻唤醒。", "formula": "Prewarm → WAITING_FOR_CHUNK → RUNNING", "category": "vLLM-Omni 执行器", "framework": "vLLM-Omni", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
-    {"key": "omniasyncoutput", "term": "OmniAsyncOutput", "aliases": ["async_omni_output", "NativeOutputWorker"], "fullName": "Non-Blocking Ring-Buffer Payload Materializer", "definition": "在环形容量槽上由 NativeOutputWorker 异步完成跨阶段张量 D2H 拷贝与 Connector 发送，避免阻塞主解码 GPU 流。", "formula": "Talker 步间 GPU 气泡: ~2.8 ms → ~41 µs (~68×)", "category": "vLLM-Omni 优化", "framework": "vLLM-Omni", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
-    {"key": "recompute_preemption", "term": "recompute_preemption", "aliases": ["reserved_blocks"], "fullName": "Non-Recomputable Stage Preemption Guard", "definition": "Talker 解码输入依赖无法由 layer-0 token ID 重建的残差层与 hidden states，故须声明 recompute_preemption='fail' 并靠 reserved_blocks 预留防抢占崩溃。", "formula": "recompute_preemption = 'fail' + reserved_blocks 准入", "category": "vLLM-Omni 执行器", "framework": "vLLM-Omni", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
-    {"key": "omniconnectorbase", "term": "OmniConnectorBase", "aliases": ["OmniRunnerDataPlane", "OmniConnector"], "fullName": "Transport-Only Cross-Stage Connector Interface", "definition": "恪守“只传输、不路由、语义无关”的数据面抽象，暴露 put/get/cleanup/health 四原语，底层含 7 种 D2H2D 后端实现。", "formula": "key = {external_req_id}_{stage_id}_{chunk_id}", "category": "vLLM-Omni 数据面", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
-    {"key": "d2h2d", "term": "D2H2D", "aliases": ["Device-to-Host-to-Device"], "fullName": "Host-Staged Cross-Stage Transfer Path", "definition": "vLLM-Omni 当前 7 种 OmniConnector 共同采用的经由 Host 内存中转的传输路径（直接 D2D 仍在路线图中），与 SGLang-Omni 的 CUDA IPC D2D 形成对比。", "formula": "GPU Src → Host Pin/SHM/RDMA → GPU Dst", "category": "数据面通信", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"]},
-    {"key": "diffusion paged kv", "term": "Diffusion Paged KV", "aliases": ["AR→DiT Paged KV", "AR->DiT Paged KV"], "fullName": "Cross-Paradigm AR-to-DiT Paged KV Transfer", "definition": "Omni KV Transfer Manager 直接从 AR Stage 块表提取 KV blocks 并落入 Diffusion Scheduler 托管的分页 KV 块池（如 HunyuanImage-3.0）。", "formula": "AR Block Table → KV Connector → Diffusion Paged Blocks", "category": "vLLM-Omni 数据面", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "05_Diffusion_Runtime与Continuous_Batching"]},
+    {"key": "omniasyncoutput", "term": "OmniAsyncOutput", "aliases": ["use_async_omni_output", "NativeOutputWorker"], "fullName": "Non-Blocking Ring-Buffer Payload Materializer", "definition": "在环形容量槽上由 NativeOutputWorker 异步完成跨阶段张量 D2H 拷贝与 Connector 发送，避免阻塞主解码 GPU 流。", "formula": "Talker 步间 GPU 气泡: ~2.8 ms → ~41 µs (~68×)", "category": "vLLM-Omni 优化", "framework": "vLLM-Omni", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
+    {"key": "recompute_preemption", "term": "recompute_preemption", "aliases": ["reserved_blocks"], "fullName": "Non-Recomputable Stage Preemption Guard", "definition": "仅有第 0 组 ID 无法重建 Talker 状态。预留块降低风险，fail 策略在无法重算时结束请求。", "formula": "recompute_preemption = 'fail' + reserved_blocks 准入", "category": "vLLM-Omni 执行器", "framework": "vLLM-Omni", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
+    {"key": "omniconnectorbase", "term": "OmniConnectorBase", "aliases": ["OmniRunnerDataPlane", "OmniConnector"], "fullName": "Transport-Only Cross-Stage Connector Interface", "definition": "提供 put/get/cleanup/health。实际拷贝次数和是否经主机取决于载荷、连接器和内存池。", "formula": "key = {external_req_id}_{stage_id}_{chunk_id}", "category": "vLLM-Omni 数据面", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
+    {"key": "d2h2d", "term": "D2H2D", "aliases": ["Device-to-Host-to-Device"], "fullName": "Host-Staged Cross-Stage Transfer Path", "definition": "设备数据经主机内存中转再送目标设备。SHM 是典型示例，Mooncake TE 也可用 CUDA 池。", "formula": "GPU Src → Host Pin/SHM/RDMA → GPU Dst", "category": "数据面通信", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"]},
+    {"key": "diffusion paged kv", "term": "Diffusion Paged KV", "aliases": ["AR→DiT Paged KV", "AR->DiT Paged KV"], "fullName": "Cross-Paradigm AR-to-DiT Paged KV Transfer", "definition": "Hunyuan 原生 KV Connector 导入使用 paged_scheduler，不可同时打开旧版 omni_kv_config 收发。", "formula": "AR Block Table → KV Connector → Diffusion Paged Blocks", "category": "vLLM-Omni 数据面", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "05_Diffusion_Runtime与Continuous_Batching"]},
     {"key": "ar-diffusion backend", "term": "AR-Diffusion Backend", "aliases": ["AR–Diffusion"], "fullName": "Single-Instance Session-Scoped World Model Engine", "definition": "面向长时世界模型（如 DreamZero-DROID）的扩展扩散引擎，内置基于 vLLM block manager 的 runner-local paged KV 池跨分块 rollout 持久化。", "formula": "Runner-Local Paged KV (区分于跨 Stage AR→DiT KV)", "category": "vLLM-Omni 执行器", "framework": "vLLM-Omni", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
     {"key": "session-oriented control", "term": "Session-Oriented Control", "aliases": ["Typed Session-State Layer", "Epoch-Turn Fences"], "fullName": "Long-Lived Interactive Session Control Plane", "definition": "vLLM-Omni 叠加在 Orchestrator 上的长会话控制层，将 Engine KV Pool 与非 KV 状态（Typed Session-State）分权管理，并以 Epoch/Turn Fences 隔离轮次。", "formula": "open / update / signal / close + LRU/Idle Eviction", "category": "vLLM-Omni 控制面", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
     {"key": "verl-omni", "term": "VeRL-Omni", "aliases": ["Level-1 Sleep/Wake", "Custom Pipeline Re-initialization"], "fullName": "Multimodal RL Rollout Control Integration", "definition": "vLLM-Omni 面向 FlowGRPO / Omni-PPO / DPO 暴露的窄控制面，提供 Collective RPC、Diffusion LoRA 热插拔、Level-1 CPU 卸载 Sleep/Wake 与免重启 logprob 原地切换。", "formula": "Rollout Engine ≠ Trainer (无优化器状态)", "category": "RL 训推协同", "framework": "vLLM-Omni", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"]},
     {"key": "diffusionscheduleroutput", "term": "DiffusionSchedulerOutput", "aliases": ["RequestScheduler", "StepScheduler"], "fullName": "Sole Policy-Execution Contract in Diffusion Runtime", "definition": "Diffusion 策略层（Scheduler）与执行层（Executor/Worker/Runner）间的唯一边界契约，封装 NewRequestData、缓存 ID、完成 ID 与可选 KV 元数据。", "formula": "DIFF-RUNTIME-INV-001~005 边界契约", "category": "Diffusion 引擎", "framework": "vLLM-Omni", "chapters": ["05_Diffusion_Runtime与Continuous_Batching"]},
     {"key": "steprequeststate", "term": "StepRequestState", "aliases": ["step_execution", "InputBatch"], "fullName": "Per-Request Isolated Step-Level Denoising State", "definition": "Step Continuous Batching 中每请求的独立状态容器（含私有 state.scheduler 与 latents），严禁挂载共享 Pipeline 属性，终态退休须失效缓存 InputBatch。", "formula": "7-Step Tick: prepare_encode → denoise_step → step_scheduler → post_decode", "category": "Diffusion 引擎", "framework": "vLLM-Omni", "chapters": ["05_Diffusion_Runtime与Continuous_Batching"]},
-    {"key": "mixfusion", "term": "MixFusion", "aliases": ["PackedExecutionPlan"], "fullName": "Mixed-Resolution GCD Chunk Batching for Diffusion", "definition": "基于 DiT 算子二元性（Token-wise 共享 GEMM vs Attention 严格样本隔离）的零填充 1D GCD 切块批处理框架，消除混合分辨率填充浪费与 FIFO 队头阻塞。", "formula": "chunk_size = gcd(n_1..n_k), chunk_count = Σ b_i·n_i / chunk_size", "category": "Diffusion 引擎", "framework": "vLLM-Omni", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
-    {"key": "fits_chunk_budget", "term": "fits_chunk_budget", "aliases": ["min_chunk_tokens", "max_chunks"], "fullName": "MixFusion Dynamic Admission Budget Gate", "definition": "联合检查运行批与候选请求的 GCD 切块质量门控：默认要求 chunk_size >= 256 且 chunk_count <= 128，自动拒入 1328² (6889 tok) 等互质碎片尺寸。", "formula": "gcd ≥ 256 ∧ N_chunks ≤ 128（具备单调安全退化性）", "category": "Diffusion 引擎", "framework": "vLLM-Omni", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
+    {"key": "mixfusion", "term": "MixFusion", "aliases": ["PackedExecutionPlan"], "fullName": "Mixed-Resolution GCD Chunk Batching for Diffusion", "definition": "在 Qwen-Image 文生图步级调度中，非注意力层合批，注意力保持样本隔离。该实现使用 FIFO 准入。", "formula": "chunk_size = gcd(n_1..n_k), chunk_count = Σ b_i·n_i / chunk_size", "category": "Diffusion 引擎", "framework": "vLLM-Omni", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
+    {"key": "fits_chunk_budget", "term": "fits_chunk_budget", "aliases": ["min_chunk_tokens", "max_chunks"], "fullName": "MixFusion Dynamic Admission Budget Gate", "definition": "混分准入检查。块长取各请求下限的最大值，块数按图数加权并满足所有上限。单张 1328² 并非必然超限。", "formula": "g ≥ max(min_i) 且 Σ b_i · n_i/g ≤ min(max_i)", "category": "Diffusion 引擎", "framework": "vLLM-Omni", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
     {"key": "ulysses", "term": "Ulysses", "aliases": ["_sp_plan", "UAA", "advanced_uaa"], "fullName": "Head-Parallel Sequence Parallelism via All-to-All", "definition": "通过 All-to-All 在序列维与注意力头维间转置张量；UAA (advanced_uaa) 支持变长序列与非整除头数（如 30 头在 U=4）免 auto_pad/mask。", "formula": "[B, S/U, H, D] ↔ [B, S, H/U, D]", "category": "Sequence Parallel", "framework": "vLLM-Omni", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
     {"key": "ring attention", "term": "Ring Attention", "aliases": ["USP", "try_fused_ring_merge"], "fullName": "Ring K/V Circulation & Hybrid USP", "definition": "保持序列切分在卡间轮转 K/V 块并以 FP32 LSE 融合归并；与内层 Ulysses 组合构成 Hybrid USP，总并行度 sp_size = U × R × A。", "formula": "sp_size = ulysses_degree × ring_degree × allgather_degree", "category": "Sequence Parallel", "framework": "vLLM-Omni", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
     {"key": "ceoverlapulysses", "term": "CEOverlapUlysses", "aliases": ["copy_engine", "a2a_permute"], "fullName": "CUDA Zero-SM Copy-Engine Ulysses Overlap", "definition": "CUDA 上每 peer 独立流发 cudaMemcpy2DAsync DMA 并以零 SM 抢占的 cuStreamWriteValue32/WaitValue32 同步，实现头分块通信-计算零 SM 重叠。", "formula": "0 SM 抢占 DMA + 首调 bit-identical VERDICTS 守卫", "category": "Sequence Parallel", "framework": "vLLM-Omni", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
-    {"key": "npuoverlapulysses", "term": "NPUOverlapUlysses", "aliases": ["NPUUlyssesSymmetricMemory", "hccl_expansion_mode"], "fullName": "Ascend NPU Side-Stream HCCL Overlap", "definition": "Ascend 910B/A5 上在独立 npu Stream 发异步 HCCL all_to_all_single，采用计算→侧流 NPU Event、侧流→计算 Work.wait() 非对称同步，支持 [2,10,2] 异构分块。", "formula": "<3 MiB 跳过均分重叠 (~0.2 ms 启动税); A5 须用 mode=2 (AICPU)", "category": "Sequence Parallel", "framework": "vLLM-Omni", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
+    {"key": "npuoverlapulysses", "term": "NPUOverlapUlysses", "aliases": ["NPUUlyssesSymmetricMemory", "hccl_expansion_mode"], "fullName": "Ascend NPU Side-Stream HCCL Overlap", "definition": "Ascend 910B/A5 上在独立 npu Stream 发异步 HCCL all_to_all_single，采用计算→侧流 NPU Event、侧流→计算 Work.wait() 非对称同步，支持 [2,10,2] 异构分块。", "formula": "均分每 peer 单块低于 3 MiB 退回普通交换；显式切分另验头数", "category": "Sequence Parallel", "framework": "vLLM-Omni", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
     {"key": "spg", "term": "SPG", "aliases": ["SPG 五元组", "SPG Topology"], "fullName": "Stage-Process-GPU Deployment Formalization", "definition": "SGLang-Omni 的三层部署拓扑形式化五元组 T=(G,π,r,q,μ)，解耦逻辑阶段图 G 与物理进程分组 π、副本数 r、TP 度 q 及设备放置 μ。", "formula": "T = (G, π, r, q, μ)，由同步粒度 × 瓶颈资源 × 常驻状态推导", "category": "SGLang-Omni 拓扑", "framework": "SGLang-Omni", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
-    {"key": "feedbackarmodelrunner", "term": "FeedbackARModelRunner", "aliases": ["FeedbackStrategy", "talker_ar"], "fullName": "In-Stage Feedback-Coupled AR Runner", "definition": "SGLang-Omni 面向强逐拍反馈模块（如 Talker + Code Predictor）的融合执行器，经 3 方法 FeedbackStrategy 在单 Stage 内闭环避免跨进程往返。", "formula": "write_buffers / extract_output / prefill_forward", "category": "SGLang-Omni 拓扑", "framework": "SGLang-Omni", "chapters": ["08_SPG拓扑理论与部署决策第一性原理", "09_SGLang-Omni源码调用链与Pipeline内部机制"]},
-    {"key": "cuda mps", "term": "CUDA MPS", "aliases": ["weight_share", "Same-GPU Replication"], "fullName": "Multi-Process Service + CUDA IPC Weight Sharing", "definition": "针对 Host-bound 小状态模型（如 Qwen3-TTS 27% GPU-busy），同卡运行多进程副本并发执行核函数，并由 Leader 经 CUDA IPC 共享不可变权重显存。", "formula": "1×H200 3 副本: Qwen3-TTS 1.60× / CosyVoice3 2.05× (限 tp=pp=1)", "category": "SGLang-Omni 拓扑", "framework": "SGLang-Omni", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
+    {"key": "feedbackarmodelrunner", "term": "FeedbackARModelRunner", "aliases": ["FeedbackStrategy", "talker_ar"], "fullName": "In-Stage Feedback-Coupled AR Runner", "definition": "旧设计名。该快照用 QwenTalkerModelRunner 和 FishS2ProModelRunner 分别实现阶段内反馈。", "formula": "Talker → Predictor → 下一帧", "category": "SGLang-Omni 拓扑", "framework": "SGLang-Omni", "chapters": ["08_SPG拓扑理论与部署决策第一性原理", "09_SGLang-Omni源码调用链与Pipeline内部机制"]},
+    {"key": "cuda mps", "term": "CUDA MPS", "aliases": ["Same-GPU Replication"], "fullName": "Multi-Process Service", "definition": "允许多个 CUDA 进程并发执行内核。权重共享由独立的 IPC 开关和模型白名单约束。", "formula": "进程并发、复制数和权重去重分别检查", "category": "SGLang-Omni 拓扑", "framework": "SGLang-Omni", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
     {"key": "stage offload", "term": "Stage Offload", "aliases": [], "fullName": "Single-GPU Time-Sliced Weight Offloading", "definition": "SPG 七大拓扑模式之一：保持逻辑图与 β_a 不变，在单卡串行轮换两阶段权重（仅移动权重至 Host，KV Cache 留在 GPU 并计入显存预算）。", "formula": "Weight Offload ↔ Host DRAM, KV Cache Resident in GPU", "category": "SGLang-Omni 拓扑", "framework": "SGLang-Omni", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
     {"key": "coordinator", "term": "Coordinator", "aliases": ["SessionGraphRunner", "replica_bindings"], "fullName": "SGLang-Omni Request Lifecycle Coordinator", "definition": "管理请求准入 max_in_flight、全生命周期副本绑定 β_a、单调 generation 防串扰、多终点合并、1 GiB 流积压整流驱逐与 Abort PUB/SUB 广播。", "formula": "PENDING → RUNNING → {COMPLETED | FAILED | ABORTED}", "category": "SGLang-Omni 管线", "framework": "SGLang-Omni", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"key": "aggregatedinput", "term": "AggregatedInput", "aliases": ["receive_lane_tails"], "fullName": "DAG Fan-in Barrier & Per-Lane Ordering", "definition": "Fan-in Stage 依据静态 wait_for 与动态 wait_for_fn 全量到齐后调用 merge_fn 原子弹出；配合 receive_lane_tails Future 链保障并发 IO 下的严格 FIFO。", "formula": "lane_key = (request_id, from_stage)", "category": "SGLang-Omni 管线", "framework": "SGLang-Omni", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
-    {"key": "streamqueue", "term": "StreamQueue", "aliases": ["max_total_backlog_bytes"], "fullName": "Lossless Streaming Queue with Whole-Stream Eviction", "definition": "单请求无界异步音频流队列；当 Coordinator 全局积压超过 1 GiB 上限时按 reader_idle_since_s 整条驱逐最久空闲流 (HTTP 503)，严禁丢弃单个音频块。", "formula": "Backlog > 1 GiB → 整条驱逐 (QueueFullError / 503)", "category": "SGLang-Omni 管线", "framework": "SGLang-Omni", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
+    {"key": "streamqueue", "term": "StreamQueue", "aliases": ["max_total_backlog_bytes"], "fullName": "Lossless Streaming Queue with Whole-Stream Eviction", "definition": "流积压超限时驱逐最久未读的整条流。响应前可返回 503，已开始的语音 SSE 则发送流内错误。", "formula": "默认 1 GiB · 响应前检查 503，语音 SSE 中检查错误事件", "category": "SGLang-Omni 管线", "framework": "SGLang-Omni", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"key": "ummcontroller", "term": "UMMController", "aliases": ["UMMAdapter", "UMMContext.shed"], "fullName": "Unified Multimodal Alternating Orchestration Scheduler", "definition": "SGLang-Omni 5 类 Scheduler 之一，驱动理解-生成-检视多阶段交替派发，支持乱序暂存、正数硬边界校验及主动 shed() 返回 HTTP 503。", "formula": "UMMAdapter: start / advance / usage / close", "category": "SGLang-Omni 管线", "framework": "SGLang-Omni", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"key": "omnischeduler", "term": "OmniScheduler", "aliases": ["ARSessionAdapter", "Code2WavScheduler"], "fullName": "SGLang-Omni AR Batch & Speculative Scheduler", "definition": "复用上游 SGLang 批调度与 RadixCache（禁用不兼容 chunk 的 event_loop_overlap），支持 DFlash/EAGLE3 同步投机解码 4 项静态 KV/RoPE 强校验。", "formula": "page_size=1 + shared req_to_token + full Neox RoPE + single draft", "category": "SGLang-Omni 管线", "framework": "SGLang-Omni", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
-    {"key": "commrouter", "term": "CommRouter", "aliases": ["CommEngine", "LOCAL_OBJECT"], "fullName": "4-Tier Placement-Aware Zero-Copy Router", "definition": "根据生产/消费进程位置与动态载荷自动决策传输层级（Tier 1 LOCAL_OBJECT → Tier 2 Direct IPC → Tier 3 Pooled IPC/Inline/SHM → Tier 4 Mooncake RDMA），无需用户手配后端。", "formula": "Tier 1 (0 copy) → Tier 2 (IPC) → Tier 3 (64 KiB Pool) → Tier 4 (RDMA)", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
-    {"key": "cudaipcrelay", "term": "CudaIpcRelay", "aliases": ["ContiguousSlotAllocator", "transfer_kv_per_layer_mla"], "fullName": "Pooled 64 KiB GPU IPC Relay & Paged KV Direct Transfer", "definition": "同机 P2P 可达时的池化 GPU 零拷贝通道：扁平 uint8 池按 64 KiB 槽首次适配分配连续区，配合 interprocess Event 同步与 sgl_kernel 分页 KV 直传。", "formula": "默认 64 KiB 槽 × (512 MiB × 2 = 1024 MiB 池)", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
+    {"key": "commrouter", "term": "CommRouter", "aliases": ["CommEngine", "LOCAL_OBJECT"], "fullName": "Placement-Aware Communication Router", "definition": "普通消息按设备与进程选路。KV 页只支持同 TP 度的 CUDA IPC，不自动回退至 SHM 或跨机。", "formula": "普通载荷按放置选择，分页 KV 先检查 API 限制", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
+    {"key": "cudaipcrelay", "term": "CudaIpcRelay", "aliases": ["ContiguousSlotAllocator", "transfer_kv_per_layer_mla"], "fullName": "Pooled 64 KiB GPU IPC Relay & Paged KV Direct Transfer", "definition": "池化 IPC 可绕过主机，普通消息在设备上写池和读出。已注册 KV 页使用专用接口。", "formula": "默认 64 KiB 槽 × (512 MiB × 2 = 1024 MiB 池)", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
     {"key": "stranded_slots", "term": "stranded_slots", "aliases": ["record_stranded_slots"], "fullName": "Conservative Slot Quarantine Against Cross-Process GPU UAF", "definition": "CudaIpcRelay 的核心安全机制：发送端被取消或等 ACK 超时失败时刻意不回收已分配 GPU 槽位，宁可滞留也不冒接收端仍在异步读显存导致 UAF 损坏的风险。", "formula": "ACK Timeout / Cancel → Quarantine Slot (No Reuse)", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
     {"key": "streamchunkbatchmessage", "term": "StreamChunkBatchMessage", "aliases": ["BATCHED_STREAM_CHUNK_BYTES_LIMIT"], "fullName": "Columnar Inline Batching for Small CPU Stream Chunks", "definition": "SGLang-Omni main 分支演进的小包优化：将 <=16 KiB 且无张量元数据的非本地 CPU 流块按目标聚包为列式 ZMQ 帧，省去 Relay 与 ACK 往返。", "formula": "nbytes ≤ 16 KiB → 列式内联批包 (无 Relay / 无 ACK)", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"]},
-    {"key": "shmrelay", "term": "ShmRelay", "aliases": [], "fullName": "Single-Copy POSIX Shared Memory Fallback Relay", "definition": "纯 CPU 载荷或 P2P 不可达时的自动回退通道，通过 torch.cat(..., out=torch.frombuffer(shm.buf)) 单次拷贝直写共享内存，接收端 finally 立即 close+unlink。", "formula": "1-Copy Direct Write → close() + unlink() + ACK", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
+    {"key": "shmrelay", "term": "ShmRelay", "aliases": [], "fullName": "Single-Copy POSIX Shared Memory Fallback Relay", "definition": "普通消息在纯 CPU 或 P2P 不可达时可用的通道，分页 KV 不可使用，通过 torch.cat(..., out=torch.frombuffer(shm.buf)) 单次拷贝直写共享内存，接收端 finally 立即 close+unlink。", "formula": "1-Copy Direct Write → close() + unlink() + ACK", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
     {"key": "mooncake", "term": "MooncakeRelay", "aliases": ["P2PHANDSHAKE", "MooncakeTransferEngineConnector"], "fullName": "RDMA TransferEngine Cross-Node Data Plane", "definition": "跨节点高速 RDMA 数据通道。SGLang-Omni 采用无 etcd P2PHANDSHAKE + 预注册 1024 MiB 池 + 单边 RDMA Read+Notify；vLLM-Omni 提供 Store (TCP) 与 TransferEngine 两种 Connector。", "formula": "TransferOpcode.Read + TransferNotify (1 ms 轮询释放 Credit)", "category": "跨节点 RDMA", "framework": "Both", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
     {"key": "control-before-wait", "term": "Control-before-wait", "aliases": ["DataReadyMessage", "DataAckMessage", "DataRef"], "fullName": "Deadlock-Free Relay Lifecyle Protocol", "definition": "所有 Relay 传输严守的协议序：先 put_async 并登记挂起，再发 ZMQ DataReadyMessage(DataRef)，最后异步 watch_pending 等 DataAckMessage，根除信用制后端死锁。", "formula": "put_async → register_pending → send DataReady → await DataAck", "category": "SGLang-Omni 通信", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
-    {"key": "rvq", "term": "RVQ", "aliases": ["VQ", "1920:1"], "fullName": "Residual Vector Quantization", "definition": "分层残差矢量量化：24 kHz 音频以 12.5 Hz (80 ms/帧) 实现 1920:1 压缩，第 0 层编码核心语义，后续残差层逐级补全音色与韵律细节。", "formula": "24,000 Hz / 12.5 Hz = 1920:1 (5 s = 63 frames)", "category": "模型与 Codec", "framework": "Both", "chapters": ["01_全模态模型解剖与计算特征"]},
-    {"key": "dual ar", "term": "Dual AR", "aliases": ["Slow AR", "Fast AR", "MCF"], "fullName": "Nested Slow-Time / Fast-Codebook Autoregressive Architecture", "definition": "以 Fish Audio S2 Pro 为代表的串行嵌套架构：Slow AR (Paged KV) 预测时间轴第 0 层语义，Fast AR (4L Static KV 固定长 11) 帧内自回归补全 9 层声学码本，经 MCF 11 向量相加馈入下拍。", "formula": "Single CUDA Graph: 55.6 → 88 → 126 tok/s (Backbone)", "category": "模型与 Codec", "framework": "SGLang-Omni", "chapters": ["01_全模态模型解剖与计算特征", "10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
+    {"key": "rvq", "term": "RVQ", "aliases": ["VQ", "1920:1"], "fullName": "Residual Vector Quantization", "definition": "逐组量化残差。Qwen3-Omni Instruct 每帧 16 组，首组由 Talker 给出，预测器补全另外 15 组。", "formula": "24,000 / 12.5 = 每帧 1920 个采样点", "category": "模型与 Codec", "framework": "Both", "chapters": ["01_全模态模型解剖与计算特征"]},
+    {"key": "dual ar", "term": "Dual AR", "aliases": ["Slow AR", "Fast AR", "MCF"], "fullName": "Nested Slow-Time / Fast-Codebook Autoregressive Architecture", "definition": "以 Fish Audio S2 Pro 为代表的串行嵌套架构：Slow AR (Paged KV) 预测时间轴第 0 层语义，Fast AR (4L Static KV 固定长 11) 帧内自回归补全 9 层声学码本，经 MCF 11 向量相加馈入下拍。", "formula": "主干 eager 55.6 → 单图 88 → 加全编译 126 tok/s", "category": "模型与 Codec", "framework": "SGLang-Omni", "chapters": ["01_全模态模型解剖与计算特征", "10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
     {"key": "thinker-talker", "term": "Thinker-Talker", "aliases": ["ResizeMLP", "MTP"], "fullName": "Decoupled Understanding-Synthesis Omni Architecture", "definition": "以 Qwen3-Omni 为代表的异步双循环架构：Thinker (30B-A3B) 输出文本语义锚点与音视频中间层 hidden states，Talker (3B-A0.3B) 经双路 ResizeMLP 接收后配合 5L MTP 异步合成语音码本。", "formula": "Thinker (Paged+Radix) → Talker (Paged-only) → Code2Wav (ConvNet)", "category": "模型与 Codec", "framework": "Both", "chapters": ["01_全模态模型解剖与计算特征", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"key": "deferred graph capture", "term": "Deferred Graph Capture", "aliases": ["init_device_graphs", "global_graph_memory_pool"], "fullName": "Post-Initialization Unified CUDA Graph Recording", "definition": "SGLang-Omni Dual-AR 录图技巧：初始化先 disable_cuda_graph=True，待 RoPE、Static KV 与 VQ 解码缓冲区全部就绪后再调 init_device_graphs() 录制完整单图。", "formula": "多 Batch Size 共享同一 global_graph_memory_pool 高水位显存", "category": "CUDA Graph 优化", "framework": "SGLang-Omni", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
     {"key": "full-duplex runtime", "term": "Full-Duplex Runtime", "aliases": ["Persistent Session", "/v1/realtime"], "fullName": "Graph → Persistent Session → SPG Interactive Runtime", "definition": "SGLang-Omni 叠加在 SPG 之上的全双工交互三层运行时，通过单一 /v1/realtime 统一承载 Native Full-Duplex、Turn-Based 与 Cascaded 三种交互范式。", "formula": "Graph (编排) → Persistent Session (跨轮状态) → SPG (执行)", "category": "全双工运行时", "framework": "SGLang-Omni", "chapters": ["11_Full-Duplex全双工交互式运行时"]},
-    {"key": "response_id", "term": "response_id", "aliases": ["cancel(response_id)"], "fullName": "End-to-End In-Flight Barge-In Identifier", "definition": "贯穿计算、Graph 路由与播放缓冲的回复唯一 ID：打断时广播 cancel(response_id)，使刚出队的在途旧音频被路由层直接拦截而不误杀新回复。", "formula": "Barge-In = 跨时间持久过滤规则，而非一次性清队列", "category": "全双工运行时", "framework": "SGLang-Omni", "chapters": ["11_Full-Duplex全双工交互式运行时"]},
-    {"key": "playback-aware history commit", "term": "Playback-Aware History Commit", "aliases": ["Qwen3-ForcedAligner-0.6B"], "fullName": "3-Tier User-Heard Conversation History Reconciliation", "definition": "区分“已生成”、“已送达”与“用户真实听到”的三级对账提交机制：Tier 1 词级 ForcedAligner → Tier 2 残句 ASR 口语单位匹配 → Tier 3 完整句边界回退。", "formula": "Committed History = Prefix(Generated, client_played_ms)", "category": "全双工运行时", "framework": "SGLang-Omni", "chapters": ["11_Full-Duplex全双工交互式运行时"]},
+    {"key": "response_id", "term": "response_id", "aliases": ["response.cancel"], "fullName": "End-to-End In-Flight Barge-In Identifier", "definition": "内部标识用于过滤旧回复。客户端 response.cancel 带 event_id，作用于当前回复。截断进度另用 conversation.item.truncate。", "formula": "Barge-In = 跨时间持久过滤规则，而非一次性清队列", "category": "全双工运行时", "framework": "SGLang-Omni", "chapters": ["11_Full-Duplex全双工交互式运行时"]},
+    {"key": "playback-aware history commit", "term": "Playback-Aware History Commit", "aliases": ["Qwen3-ForcedAligner-0.6B"], "fullName": "3-Tier User-Heard Conversation History Reconciliation", "definition": "区分“已生成”、“已送达”与“用户真实听到”的三级对账提交机制：Tier 1 词级 ForcedAligner → Tier 2 残句 ASR 口语单位匹配 → Tier 3 完整句边界回退。", "formula": "conversation.item.truncate → audio_end_ms → 前缀估计", "category": "全双工运行时", "framework": "SGLang-Omni", "chapters": ["11_Full-Duplex全双工交互式运行时"]},
     {"key": "drop-oldest", "term": "drop-oldest", "aliases": ["Feedback Edge"], "fullName": "Non-Blocking Bounded Feedback Edge Semantics", "definition": "全双工有环图中播放进度回传边的显式队列策略：新进度覆盖旧进度、永不阻塞生产者，彻底根除有环图背压死锁。", "formula": "Control/Data 边可靠保序 ∧ Progress Feedback 边 drop-oldest", "category": "全双工运行时", "framework": "SGLang-Omni", "chapters": ["11_Full-Duplex全双工交互式运行时"]},
     {"key": "smart turn v3", "term": "Smart Turn v3", "aliases": ["speech-boundary"], "fullName": "Semantic + VAD Turn-Taking Endpoint Detector", "definition": "结合 VAD 静音检测与语义完整度打分动态调整等待窗口的可插拔端点检测节点，向 Interactive Graph 发射标准 speech-boundary 事件。", "formula": "VAD Silence + Semantic Completeness → speech-boundary", "category": "全双工运行时", "framework": "SGLang-Omni", "chapters": ["11_Full-Duplex全双工交互式运行时"]},
     {"key": "ttfp", "term": "TTFP", "aliases": ["TTFA", "TTFV"], "fullName": "Time to First Audio Packet / First Audio / First Voice", "definition": "流式语音生成的首包响应延迟指标：vLLM-Omni 博客多用 TTFP（首音频包到达客户端时间），SGLang-Omni 18 模型套件多用 p95 TTFA，不同口径切勿裸比。", "formula": "TTFP = t_first_audio_packet − t_request_arrival", "category": "性能口径", "framework": "Both", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘", "12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计"]},
@@ -768,33 +798,33 @@ CONFIG_ITEMS = [
     {"name": "--omni", "framework": "vLLM-Omni", "category": "CLI · 服务入口", "type": "flag", "default": "false", "scope": "vllm serve", "description": "启动 vLLM-Omni OpenAI 兼容多模态 HTTP/SSE/WebSocket 服务入口（AsyncOmniEngine 组合根）。", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式"]},
     {"name": "--api-server-count", "framework": "vLLM-Omni", "category": "CLI · 水平扩展", "type": "int", "default": "1", "scope": "API Frontend", "description": "启动多个带独立前端和 Orchestrator 的 API 进程共享后端引擎（当前拒绝含 Diffusion 的流水线；多 Stage-0 副本自动切 processor-only cache）。", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
     {"name": "async_chunk", "framework": "vLLM-Omni", "category": "配置 · 流式流水线", "type": "bool", "default": "模型级默认", "scope": "Stage / Orchestrator", "description": "开启跨阶段异步分块流水线与 _prewarm_async_chunk_stages 占位预热；2×H100 C=32 降 TTFT 6.74×。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
-    {"name": "async_omni_output", "framework": "vLLM-Omni", "category": "配置 · 执行器", "type": "bool", "default": "true (MRv2)", "scope": "AR Worker", "description": "启用 OmniAsyncOutput + NativeOutputWorker 环形异步 D2H 物化，将 Talker 步间 GPU 气泡从 ~2.8 ms 压至 ~41 µs。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
+    {"name": "use_async_omni_output", "framework": "vLLM-Omni", "category": "模型属性 · 执行器", "type": "bool", "default": "初始化 False，按阶段设置", "scope": "Qwen3-Omni 模型内部", "description": "Thinker 和 Talker 初始化分支启用异步物化。它是模型内部属性，不能直接用作通用部署键。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"name": "initial_codec_chunk_frames", "framework": "vLLM-Omni", "category": "配置 · 语音流式", "type": "int", "default": "4", "scope": "Talker→Code2Wav", "description": "首音频包触发声码解码的帧数阈值（4 帧压低首响 TTFP；最新 main 支持 codec_chunk_ramp: [1,2,4,8,16,25]）。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
-    {"name": "codec_chunk_ramp", "framework": "vLLM-Omni", "category": "配置 · 语音流式", "type": "list[int]", "default": "[1,2,4,8,16,25]", "scope": "Talker→Code2Wav", "description": "渐进式声码分块斜坡，首块极小压低 TTFP，后续平滑增至稳态 25 帧 + 25 帧左上下文保证音质与吞吐。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
+    {"name": "codec_chunk_ramp", "framework": "vLLM-Omni", "category": "配置 · 语音流式", "type": "list[int]", "default": "按部署及平台合并", "scope": "Talker→Code2Wav", "description": "固定的逐块帧数序列。标准 CUDA 覆盖后为 null，首块 4 帧。单 H200 配置采用 [1,2,4,8,16,25]。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"name": "max_num_seqs", "framework": "vLLM-Omni", "category": "配置 · 批调度", "type": "int", "default": "64 (AR) / 模型默认", "scope": "Per-Stage / Diffusion", "description": "单 Stage 最大并发序列数；在 Diffusion 中与 step_execution 构成四象限执行模式矩阵。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘", "05_Diffusion_Runtime与Continuous_Batching"]},
     {"name": "num_replicas", "framework": "vLLM-Omni", "category": "配置 · DeployConfig", "type": "int", "default": "1", "scope": "StagePool", "description": "部署期为逻辑 Stage 水平展开的独立 EngineCore 副本数（无共享 collective world）；须警惕仅扩下游致 Thinker 瓶颈回迁。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
-    {"name": "recompute_preemption", "framework": "vLLM-Omni", "category": "配置 · 调度护栏", "type": "str", "default": "'fail' (Talker)", "scope": "OmniARScheduler", "description": "无法从 token ID 重建连续状态/残差码本的阶段须设为 'fail'，配合 reserved_blocks 准入预留防止抢占重算崩溃。", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
+    {"name": "recompute_preemption", "framework": "vLLM-Omni", "category": "配置 · 调度护栏", "type": "str", "default": "'fail' (Talker)", "scope": "OmniARScheduler", "description": "预留块降低重算风险，抢占仍可能发生。无法重建 Talker 状态时 fail 以错误结束请求。", "chapters": ["02_vLLM-Omni演进与Stage_Graph范式", "04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"name": "ar_prefill_admission_min_batch", "framework": "vLLM-Omni", "category": "配置 · 微批护栏", "type": "int", "default": "模型调优", "scope": "Async Chunk AR", "description": "高并发异步分块场景下控制 AR Prefill 准入最小批规模（配套 generation_min_batch_size），避免碎片微批抖动。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘"]},
     {"name": "cudagraph_mode", "framework": "vLLM-Omni", "category": "配置 · CUDA Graph", "type": "str", "default": "FULL / PIECEWISE (NPU)", "scope": "Stage Worker", "description": "控制图捕获模式：MRv2 CUDA 支持含辅助张量输出的 FULL Graph；Ascend NPU 三阶段须设为 PIECEWISE；ROCm Code2Wav 设 enforce_eager。", "chapters": ["04_Qwen3-Omni多阶段推理六层优化复盘", "07_Diffusion_Sequence_Parallel与异构硬件实现"]},
     {"name": "step_execution", "framework": "vLLM-Omni", "category": "配置 · Diffusion CB", "type": "bool", "default": "false", "scope": "DiffusionEngine", "description": "开启 StepScheduler 步级连续批处理（7 步 Tick 允许异总步请求在步边界动态插队）；当前暂不兼容 Diffusion Cache 与 mp 异步 D2H。", "chapters": ["05_Diffusion_Runtime与Continuous_Batching"]},
     {"name": "request_batch_max_wait_ms", "framework": "vLLM-Omni", "category": "配置 · Diffusion CB", "type": "float (ms)", "default": "0", "scope": "RequestScheduler", "description": "Request-Level 批调度凑批最大等待窗口，用于短突发流量下攒齐同兼容键请求合并前向。", "chapters": ["05_Diffusion_Runtime与Continuous_Batching"]},
     {"name": "diffusion_graph_warmup_profiles", "framework": "vLLM-Omni", "category": "配置 · Diffusion", "type": "list", "default": "[]", "scope": "DiffusionWorker", "description": "启动期预热图捕获配置集，强校验未静默回退 eager 并执行 synchronize_device 消除首请求延迟毛刺。", "chapters": ["05_Diffusion_Runtime与Continuous_Batching"]},
-    {"name": "--enable-mixfusion", "framework": "vLLM-Omni", "category": "CLI · MixFusion", "type": "flag", "default": "false", "scope": "Qwen-Image Diffusion", "description": "开启混合分辨率 1D GCD 零填充步级批处理（H200 单步降 13.7%、中位等待 14.33→0.63 s）；当前与 SP>1、CFG 并行、Paged KV 互斥。", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
-    {"name": "--mixfusion-min-chunk-tokens", "framework": "vLLM-Omni", "category": "CLI · MixFusion", "type": "int", "default": "256", "scope": "fits_chunk_budget", "description": "MixFusion 预算门控允许的最小 GCD 行长下限，自动拒绝 1328×1328 (6889 tok) 等导致 GCD 跌至 1 的互质尺寸。", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
-    {"name": "--mixfusion-max-chunks", "framework": "vLLM-Omni", "category": "CLI · MixFusion", "type": "int", "default": "128", "scope": "fits_chunk_budget", "description": "MixFusion 预算门控允许的单批最大 chunk 行数上限，防止碎片化放大调度与调制展开开销。", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
-    {"name": "--ulysses-a2a-backend", "framework": "vLLM-Omni", "category": "CLI · 序列并行", "type": "choice", "default": "auto / nccl", "scope": "Ulysses SP", "description": "选择 Ulysses All-to-All 传输后端：设为 copy_engine 在 CUDA 启用对称内存零 SM Copy-Engine，在 Ascend 启用 Triton-Ascend + NPUSHMEM (仅 eager/strict)。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
-    {"name": "--ulysses-overlap-chunks", "framework": "vLLM-Omni", "category": "CLI · 序列并行", "type": "int", "default": "1 (关闭)", "scope": "Ulysses SP", "description": "将注意力头切分为 N 块执行通信-计算流水线重叠（CUDA 走 CEOverlapUlysses，Ascend 走侧流异步 HCCL；Graph Capture 禁用双平台重叠）。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
+    {"name": "--enable-mixfusion", "framework": "vLLM-Omni", "category": "CLI · MixFusion", "type": "flag", "default": "false", "scope": "Qwen-Image Diffusion", "description": "混分步级打包。与 scheduler-paged KV 组合时报错，SP 或 CFG 并行会阻止打包。四图 H200 单步降 13.7%。", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
+    {"name": "--mixfusion-min-chunk-tokens", "framework": "vLLM-Omni", "category": "CLI · MixFusion", "type": "int", "default": "256", "scope": "fits_chunk_budget", "description": "取所有请求下限的最大值。示例中 6889 与 4096 互质，加入同批后 GCD 降到 1。", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
+    {"name": "--mixfusion-max-chunks", "framework": "vLLM-Omni", "category": "CLI · MixFusion", "type": "int", "default": "128", "scope": "fits_chunk_budget", "description": "上限取所有请求的最小值。总块数按各请求图数乘每图块数后求和。", "chapters": ["06_MixFusion混合分辨率批处理原理与实测"]},
+    {"name": "--ulysses-a2a-backend", "framework": "vLLM-Omni", "category": "CLI · 序列并行", "type": "choice", "default": "auto", "scope": "Ulysses SP", "description": "选择 Ulysses All-to-All 传输后端：设为 copy_engine 在 CUDA 启用对称内存零 SM Copy-Engine，在 Ascend 启用 Triton-Ascend + NPUSHMEM (仅 eager/strict)。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
+    {"name": "--ulysses-overlap-chunks", "framework": "vLLM-Omni", "category": "CLI · 序列并行", "type": "int", "default": "0 (关闭)", "scope": "Ulysses SP", "description": "将注意力头切分为 N 块执行通信-计算流水线重叠（CUDA 走 CEOverlapUlysses，Ascend 走侧流异步 HCCL；Graph Capture 禁用双平台重叠）。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
     {"name": "ulysses_mode", "framework": "vLLM-Omni", "category": "配置 · 序列并行", "type": "str", "default": "'strict'", "scope": "Ulysses SP", "description": "设为 'advanced_uaa' (UAA) 支持变长 seq_lens 与非整除头数（如 30 头在 U=4）免 auto_pad 与 mask 开销。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
     {"name": "ulysses_degree / ring_degree / allgather_degree", "framework": "vLLM-Omni", "category": "配置 · 序列并行", "type": "int × 3", "default": "1 / 1 / 1", "scope": "Parallel Config", "description": "三维序列并行度乘积满足 sp_size = U × R × A；支持 Strict Ulysses、Ring、Hybrid USP (U×R) 及 2D Ulysses×AllGather-KV (U×A, R=1)。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
-    {"name": "additional_config.ulysses_overlap_chunk_sizes", "framework": "vLLM-Omni", "category": "配置 · Ascend NPU", "type": "list[int]", "default": "None (均分)", "scope": "Ascend NPUOverlapUlysses", "description": "Ascend NPU 专属异构头分块调优（如 56 头 4 卡每卡 14 头配 [2, 10, 2]），加速首块启动与尾块排空。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
-    {"name": "additional_config.hccl_expansion_mode", "framework": "vLLM-Omni", "category": "配置 · Ascend NPU", "type": "int (2/3)", "default": "硬件默认", "scope": "Ascend A5", "description": "Ascend A5 硬件约束：mode=3 (AIV) 与 Ulysses 通信重叠互斥，开启重叠时必须显式配置为 2 (AICPU)。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
+    {"name": "additional_config.ulysses_overlap_chunk_sizes", "framework": "vLLM-Omni", "category": "配置 · Ascend NPU", "type": "list[int]", "default": "None (均分)", "scope": "Ascend NPUOverlapUlysses", "description": "仅限 NPU 严格纯 Ulysses。显式 [2,10,2] 要求每卡 14 头，均分路径才检查单 peer 单块 3 MiB。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
+    {"name": "additional_config.hccl_expansion_mode", "framework": "vLLM-Omni", "category": "配置 · Ascend NPU", "type": "int (2/3)", "default": "硬件默认", "scope": "Ascend A5", "description": "A5 推荐 mode=2。未显式设置可用默认组，该版拒绝显式 mode=3 与重叠同时启用。", "chapters": ["07_Diffusion_Sequence_Parallel与异构硬件实现"]},
 
     # --- vLLM-Omni 7 Connectors ---
     {"name": "SharedMemoryConnector", "framework": "vLLM-Omni", "category": "Connector · 单机默认", "type": "OmniConnectorBase", "default": "单节点回退默认", "scope": "D2H2D SHM", "description": "零配置单节点默认连接器，通过控制面 metadata 传递 POSIX SHM 句柄，Qwen2.5-Omni 实测跨阶段仅 0.53–5.49 ms。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
     {"name": "MooncakeStoreConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点", "type": "OmniConnectorBase", "default": "可选", "scope": "D2H2D TCP", "description": "基于 Mooncake Master + Metadata Server 的多节点对象存储连接器（TCP 路径）。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
-    {"name": "MooncakeTransferEngineConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点 RDMA", "type": "OmniConnectorBase", "default": "多节点推荐", "scope": "D2H2D RDMA/TCP", "description": "基于受管内存池的 RDMA/TCP 直传连接器，官方文档标注为 vLLM-Omni 最快跨节点路径。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
-    {"name": "MoriTransferEngineConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点 RDMA", "type": "OmniConnectorBase", "default": "可选", "scope": "D2H2D Mori IOEngine", "description": "基于 Mori IOEngine 的跨节点 RDMA 直传连接器。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
-    {"name": "NixlConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点 / XPU", "type": "OmniConnectorBase", "default": "Intel XPU 唯一多节点", "scope": "D2H2D UCX READ", "description": "基于 UCX 的 NIXL 单边 READ 连接器，也是目前唯一覆盖 Intel XPU 多节点传输的后端。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
+    {"name": "MooncakeTransferEngineConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点 RDMA", "type": "OmniConnectorBase", "default": "多节点推荐", "scope": "CPU/CUDA · RDMA/TCP", "description": "内存池可选 CPU pinned 或 CUDA GPUDirect。检查 GPU 与网卡拓扑、原始载荷支持和回退。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
+    {"name": "MoriTransferEngineConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点 RDMA", "type": "OmniConnectorBase", "default": "可选", "scope": "Mori IOEngine", "description": "基于 Mori IOEngine 的跨节点 RDMA 直传连接器。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
+    {"name": "NixlConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点 / XPU", "type": "OmniConnectorBase", "default": "Intel XPU 唯一多节点", "scope": "UCX READ", "description": "基于 UCX 的 NIXL 单边 READ 连接器，也是目前唯一覆盖 Intel XPU 多节点传输的后端。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
     {"name": "YuanrongConnector", "framework": "vLLM-Omni", "category": "Connector · 多节点", "type": "OmniConnectorBase", "default": "可选", "scope": "Yuanrong + etcd", "description": "依赖 Yuanrong Datasystem 与 etcd 元数据服务的多节点连接器。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制"]},
     {"name": "YuanrongTransferEngineConnector", "framework": "vLLM-Omni", "category": "Connector · Ascend NPU", "type": "OmniConnectorBase", "default": "NPU P2P 推荐", "scope": "NPU IPv4 / memory_pool_device='npu'", "description": "直连 Yuanrong TransferEngine 的 Ascend NPU 高速跨机连接器，支持 NPU IPv4 与 NPU 内存池配置。", "chapters": ["03_vLLM-Omni副本池_跨Stage传输与Session控制", "07_Diffusion_Sequence_Parallel与异构硬件实现"]},
 
@@ -804,17 +834,18 @@ CONFIG_ITEMS = [
     {"name": "stages.<stage>.tp_size", "framework": "SGLang-Omni", "category": "SPG · 拓扑五元组 q", "type": "int", "default": "1", "scope": "Tensor Parallel", "description": "单副本内部张量并行度 q_ℓ；每 rank 起独立进程，仅 Rank 0 (leader) 持有外部 ZMQ IO 并扇出 TPWorkMessage。", "chapters": ["08_SPG拓扑理论与部署决策第一性原理", "09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"name": "replica_devices", "framework": "SGLang-Omni", "category": "SPG · 拓扑五元组 μ", "type": "list[int]", "default": "自动映射", "scope": "GPU Placement", "description": "显式映射每个物理副本的 GPU ID；填入重复卡号如 [0, 0, 0] 即构成同卡多副本复制，配合 gpu_memory_fraction 校验总显存不超限。", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
     {"name": "gpu_memory_fraction", "framework": "SGLang-Omni", "category": "SPG · 显存预算", "type": "float", "default": "按 Stage 静态校验", "scope": "Static Compile", "description": "声明单进程组在目标 GPU 上的显存配额，静态拓扑编译器在 spawn 前强制校验同卡各进程配额总和。", "chapters": ["08_SPG拓扑理论与部署决策第一性原理", "09_SGLang-Omni源码调用链与Pipeline内部机制"]},
-    {"name": "--mps / --weight-share", "framework": "SGLang-Omni", "category": "CLI · 同卡高密复制", "type": "on/off", "default": "off", "scope": "Same-GPU Replication", "description": "开启 CUDA MPS 并发核执行 + Leader 导出不可变权重 CUDA IPC 供 Follower 别名挂载（要求单 SGLang 引擎、tp=pp=1、固定 max_total_tokens）。", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
+    {"name": "--mps", "framework": "SGLang-Omni", "category": "CLI · 同卡高密复制", "type": "off/auto/on", "default": "off", "scope": "Same-GPU Replication", "description": "管理 NVIDIA CUDA 进程并发，独立于权重共享。副本数、设备映射和预算另设。", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
+    {"name": "--weight-share", "framework": "SGLang-Omni", "category": "CLI · 权重显存", "type": "on/off", "default": "off", "scope": "CUDA IPC", "description": "要求架构白名单、单引擎、tp=pp=1、同卡且固定 max_total_tokens。MOSS TTS Local 可共享部分权重，Qwen3-TTS、CosyVoice3、Fish S2 Pro 不支持。", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
     {"name": "max_total_tokens", "framework": "SGLang-Omni", "category": "配置 · KV 池", "type": "int", "default": "自动推导", "scope": "weight_share 必选", "description": "同卡启用 --weight-share on 时必须显式固定每副本 KV 池令牌上限，避免 Follower 误测剩余显存导致超分。", "chapters": ["08_SPG拓扑理论与部署决策第一性原理"]},
     {"name": "max_in_flight", "framework": "SGLang-Omni", "category": "配置 · Coordinator", "type": "int", "default": "配置上限", "scope": "Admission Control", "description": "Coordinator 层全局并发在途请求硬上限，超出即拒绝准入保护延迟 SLA。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
-    {"name": "stream_delivery.max_total_backlog_bytes", "framework": "SGLang-Omni", "category": "配置 · 流式背压", "type": "int (bytes)", "default": "1 GiB (1073741824)", "scope": "Coordinator StreamQueue", "description": "全局流式音频积压硬上限；超限时按 reader_idle_since_s 整条驱逐最久空闲流返回 HTTP 503，绝不丢弃单个音频块。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
+    {"name": "stream_delivery.max_total_backlog_bytes", "framework": "SGLang-Omni", "category": "配置 · 流式背压", "type": "int (bytes)", "default": "1 GiB (1073741824)", "scope": "Coordinator StreamQueue", "description": "全局超限时驱逐最久未读流。首包前可返回 503。语音 SSE 已开始则在流内报告错误，已发部分音频时提示 discard。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"name": "cuda_ipc_slot_size_kb / cuda_ipc_pool_size_mb", "framework": "SGLang-Omni", "category": "配置 · Pooled IPC", "type": "int / int", "default": "64 KiB / 512 MiB × 2", "scope": "CudaIpcRelay", "description": "Tier 3 池化 GPU IPC 的槽位分配粒度（64 KiB 连续多槽分配）与默认双池总容（1024 MiB）。", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
-    {"name": "ack_timeout_s", "framework": "SGLang-Omni", "category": "配置 · 通信安全", "type": "float (s)", "default": "Relay 默认", "scope": "CommEngine / CudaIpcRelay", "description": "等待接收端 DataAckMessage 的超时阈值；CudaIpcRelay 超时将槽位记入 stranded_slots 保守不回收以杜绝 GPU UAF。", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
-    {"name": "gather_window_ms", "framework": "SGLang-Omni", "category": "配置 · Session", "type": "float (ms)", "default": "BatchedSessionHooks", "scope": "SessionScheduler", "description": "跨持久 Session 聚批执行时，空闲状态下最多等待凑批的毫秒窗口；配合 max_state_bytes_per_session 隔离单会话 OOM。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
-    {"name": "max_state_bytes_per_session", "framework": "SGLang-Omni", "category": "配置 · Session", "type": "int (bytes)", "default": "会话配额", "scope": "SessionScheduler", "description": "单个持久化 Session 状态字节硬上限，超限时仅终止该异常 Session 而不波及其他在线会话。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
+    {"name": "ack_timeout_s", "framework": "SGLang-Omni", "category": "内部参数 · 通信安全", "type": "float (s)", "default": "30.0", "scope": "CommEngine 构造参数，非 RelayConfig 键", "description": "等待接收端 DataAckMessage 的超时阈值；CudaIpcRelay 超时将槽位记入 stranded_slots 保守不回收以杜绝 GPU UAF。", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
+    {"name": "gather_window_ms", "framework": "SGLang-Omni", "category": "配置 · Session", "type": "float (ms)", "default": "0.0", "scope": "SessionScheduler", "description": "跨持久 Session 聚批执行时，空闲状态下最多等待凑批的毫秒窗口；配合 max_state_bytes_per_session 隔离单会话 OOM。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
+    {"name": "max_state_bytes_per_session", "framework": "SGLang-Omni", "category": "配置 · Session", "type": "int (bytes)", "default": "1 GiB", "scope": "SessionScheduler", "description": "单个持久化 Session 状态字节硬上限，超限时仅终止该异常 Session 而不波及其他在线会话。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"name": "enable_multi_layer_eagle", "framework": "SGLang-Omni", "category": "配置 · 投机解码", "type": "bool", "default": "false (强校验关闭)", "scope": "OmniScheduler + EAGLE3", "description": "ARSessionAdapter 配对 DFlash/EAGLE3 同步投机解码时强制校验为 false（单 draft runner + 未量化 page_size=1 KV + 全维 Neox RoPE）。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
-    {"name": "disable_cuda_graph", "framework": "SGLang-Omni", "category": "配置 · Dual-AR", "type": "bool", "default": "true (初始化暂关)", "scope": "Deferred Graph Capture", "description": "Dual-AR 启动期先暂关自动录图，待 RoPE、Fast AR Static KV 与 VQ 缓冲就绪后由 init_device_graphs() 统一捕获单 CUDA Graph。", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
-    {"name": "http_routes", "framework": "SGLang-Omni", "category": "配置 · 扩展挂载", "type": "ASGI route spec", "default": "None", "scope": "Single-Instance Stage", "description": "允许单实例 Stage 在就绪前通过 Unix Socket 托管独立原生 ASGI 应用，由主 HTTP 进程零 import 双向透传。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
+    {"name": "disable_cuda_graph", "framework": "SGLang-Omni", "category": "配置 · Dual-AR", "type": "bool", "default": "None（模型可覆盖）", "scope": "Deferred Graph Capture", "description": "Dual-AR 启动期先暂关自动录图，待 RoPE、Fast AR Static KV 与 VQ 缓冲就绪后由 init_device_graphs() 统一捕获单 CUDA Graph。", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
+    {"name": "http_routes", "framework": "SGLang-Omni", "category": "配置 · 扩展挂载", "type": "ASGI route spec", "default": "[]", "scope": "Single-Instance Stage", "description": "允许单实例 Stage 在就绪前通过 Unix Socket 托管独立原生 ASGI 应用，由主 HTTP 进程零 import 双向透传。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"name": "UMMController (max_dispatches / max_retained_bytes / timeout_s)", "framework": "SGLang-Omni", "category": "配置 · 交替编排", "type": "positive limits", "scope": "UMMController", "description": "交替理解-生成编排器的加载期正数硬边界校验集合，支持主动 shed() 返回 HTTP 503（超时返回 HTTP 500）。", "chapters": ["09_SGLang-Omni源码调用链与Pipeline内部机制"]},
     {"name": "MooncakeRelay (P2PHANDSHAKE)", "framework": "SGLang-Omni", "category": "Relay · Tier 4 跨节点", "type": "Relay", "default": "512 MiB × 2 预注册池", "scope": "rdma / tcp / nvlink", "description": "无 etcd 跨节点 RDMA 数据面：初始化一次性预注册连续内存池消 MR 税，接收端单边 RDMA Read + Notify，发送端 1 ms 轮询释放 Credit。", "chapters": ["10_四层放置感知通信平面与Dual-AR_CUDA_Graph"]},
 ]
@@ -850,10 +881,10 @@ WHATIF_SCENARIOS = [
     },
     {
         "id": "wi-qwen3-async-output",
-        "title": "关闭 async_omni_output 改回同步载荷构包",
+        "title": "对照异步物化与同步构包（实现消融）",
         "framework": "vLLM-Omni",
         "chain": "C1",
-        "toggleLabel": "关闭 OmniAsyncOutput 异步环形 D2H 物化",
+        "toggleLabel": "同工作负载回看引入异步物化前的基线",
         "baseline": "Talker 步间气泡 ~41 µs · 3-GPU c=64 吞吐 11.3 req/s · RTF 0.47",
         "mutation": "Talker 步间气泡暴增 68× 至 ~2.8 ms · c=64 吞吐跌至 9.30 req/s (−17.7%) · RTF 恶化至 0.63 (+34%)",
         "latencyDelta": "步间气泡 68× / RTF +34%",
@@ -864,16 +895,16 @@ WHATIF_SCENARIOS = [
     },
     {
         "id": "wi-unbalanced-replica",
-        "title": "3×H100 仅扩容 2×Talker/Code2Wav 而不匹配 Thinker 产能",
+        "title": "Fixed-Len · 比较 2 卡与 3 卡副本配置",
         "framework": "vLLM-Omni",
         "chain": "C1",
         "toggleLabel": "1×Thinker + 2×Talker/Code2Wav 在高并发 C=32 压测",
         "baseline": "2×H100 Table 6 C=32: RTF 0.630 (C=8: RTF 0.236)",
         "mutation": "3×H100 Table 7 C=8 提速至 RTF 0.190，但 C=32 RTF 反升至 0.732 (+16.2% 劣化)",
         "latencyDelta": "C=32 RTF 0.630 → 0.732",
-        "throughputDelta": "多花 1 张 H100 高并发反降效",
-        "memoryOrRisk": "Amdahl 容量瓶颈回迁至上游单卡 Thinker 准入与交接队列",
-        "explanation": "2026-10 报告 Table 7 揭示的经典反直觉教训：下游副本翻倍在低并发 (C=8) 显著加速，但在 C=32 迅速打爆上游单卡 Thinker，扩缩容必须按实测阶段吞吐比配齐。",
+        "throughputDelta": "仅据 RTF 无法求出吞吐变化",
+        "memoryOrRisk": "可能与准入、上游负载或交接排队有关，需观测各阶段。",
+        "explanation": "表 6、7 显示不同并发下收益方向不同。固定版本与卡型后，分别改变副本数与输入长度，采集实际批大小和队列时间。",
         "chapter": "03_vLLM-Omni副本池_跨Stage传输与Session控制",
     },
     {
@@ -886,22 +917,22 @@ WHATIF_SCENARIOS = [
         "mutation": "2×H200 分离 C=64: 耗 2× GPU 吞吐反跌至 234.6 audio s/s (−61.7%) · TTFP 121.3 ms (4.17×) · RTF 0.247",
         "latencyDelta": "TTFP 4.17× / RTF 2.47×",
         "throughputDelta": "-61.7% (且多耗 2× GPU)",
-        "memoryOrRisk": "跨进程 D2H2D 传输与双端排队开销完全淹没小模型计算收益",
-        "explanation": "2026-10 报告 Table 8 与 SGLang-Omni SPG 共同印证：小规模 TTS 不应朴素解耦，单卡融合部署可同时省一半 GPU 并全面击败双卡分离。",
+        "memoryOrRisk": "需分别测量跨进程交接和排队开销，再做原因判断",
+        "explanation": "表 8 比较同一组 Qwen3-TTS 配置，单卡融合在该组测试中表现较好。其他硬件和模型需重测。",
         "chapter": "03_vLLM-Omni副本池_跨Stage传输与Session控制",
     },
     {
         "id": "wi-spg-mps-share",
-        "title": "关闭同卡 CUDA MPS + CUDA IPC 权重共享（回退单实例）",
+        "title": "替换单 H200 的三副本实验配置",
         "framework": "SGLang-Omni",
         "chain": "C2",
-        "toggleLabel": "Qwen3-TTS 1.7B / CosyVoice3 关闭同卡 3 副本 MPS+IPC",
-        "baseline": "1×H200 3 副本 (MPS+IPC): Qwen3-TTS 流式 1.60× · CosyVoice3 非流式 2.05×",
-        "mutation": "单实例 c=16 下每步发 155 kernel，GPU 忙碌仅 27% (7.2 / 26.9 ms)，73% SM 算力空转",
-        "latencyDelta": "单卡高并发排队拉长",
-        "throughputDelta": "-37.5% 至 -51.2%",
-        "memoryOrRisk": "若开启多副本但关闭 --weight-share，权重显存将线性膨胀 3× 挤压 KV 池",
-        "explanation": "Host-dispatch-bound 且常驻状态小的模型天然适合同卡多副本复制，以 MPS 并发核执行 + IPC 只读权重共享回收空闲 SM（须满足 tp=pp=1 且固定 max_total_tokens）。",
+        "toggleLabel": "对照三副本与单副本，独立核验 MPS 和共享开关",
+        "baseline": "Qwen3-TTS C=96 流式 1.60×。CosyVoice3 非流式 C=48 对 C=16 为 2.05× [B]",
+        "mutation": "单实例为各自对照基线。CosyVoice3 同时改变了并发。",
+        "latencyDelta": "未给出独立开关的延迟效应",
+        "throughputDelta": "不推算 IPC 的独立收益",
+        "memoryOrRisk": "未通过共享校验时按每副本独立权重预算。",
+        "explanation": "当前白名单不含上述两个架构。MPS 负责并发，IPC 可减少部分权重开销，不能从三副本收益反推共享贡献。",
         "chapter": "08_SPG拓扑理论与部署决策第一性原理",
     },
     {
@@ -909,27 +940,27 @@ WHATIF_SCENARIOS = [
         "title": "将 Dual-AR Fast AR 9 步移出统一单 CUDA Graph",
         "framework": "SGLang-Omni",
         "chain": "C2",
-        "toggleLabel": "Fish Audio S2 Pro 回退 Eager 或仅录 Slow AR",
+        "toggleLabel": "Fish S2 Pro 主干回退至纯 eager",
         "baseline": "统一单 CUDA Graph: 88 tok/s (1.58×) · 叠加 Full torch.compile: 126 tok/s (2.27×)",
-        "mutation": "Eager 仅 55.6 tok/s；双图方案在 Slow/Fast 间仍残留两次 cudaGraphLaunch CPU 调度税",
+        "mutation": "关闭图和编译后的主干为 55.6 tok/s。只录 Slow AR 的独立数值未知。",
         "latencyDelta": "每帧步耗增加 1.58×–2.27×",
         "throughputDelta": "-36.8% 至 -55.9%",
-        "memoryOrRisk": "图外 9 步微秒级 Fast AR 与 torch.multinomial 流同步成为主瓶颈",
-        "explanation": "PR #153 借 Deferred Graph Capture、Persistent Buffers 就地读写与 Greedy argmax 将 Slow+Sampling+Fast 9 步压进单个 CUDA Graph，彻底消除帧内 Host 调度气泡。",
+        "memoryOrRisk": "此处不计声码器，也未测端到端音频吞吐。",
+        "explanation": "延迟捕图与持久缓冲便于统一重放。语义 token 可采样，残差组用 argmax。88 到 126 还叠加了全模型编译。",
         "chapter": "10_四层放置感知通信平面与Dual-AR_CUDA_Graph",
     },
     {
         "id": "wi-mixfusion-prime",
-        "title": "MixFusion 绕过预算门控强混 1328×1328 (6889 tok) 分辨率",
+        "title": "MixFusion · 在三图候选批中追加 1328²",
         "framework": "vLLM-Omni",
         "chain": "C5",
         "toggleLabel": "在 [1024², 1024×768, 768×1024] 批中强行塞入 1328×1328",
-        "baseline": "合法 3 图 GCD=1024 (10 chunks, [10,1024,D])；4 图 H200 基准为 11 chunks ([11,1024,D])，单步 684.4 ms (−13.7%) · 中位等待 0.63 s",
-        "mutation": "6889 (83×83) 与 1024 互质 → GCD 塌缩至 1，3 图+1328² 的 chunk_count 暴涨至 17,129（4 图+1328² 达 18,153），触发门控拒绝",
-        "latencyDelta": "无门控则 kernel 碎片化崩溃",
-        "throughputDelta": "丧失 -13.7% 步耗与 14.33→0.63 s 等待收益",
-        "memoryOrRisk": "调制参数与 RoPE 展开行暴增千倍引发 OOM 与调度瘫痪",
-        "explanation": "fits_chunk_budget (chunk_size>=256, chunk_count<=128) 是 MixFusion 的安全生命线，且具备单调安全性质（剔除异常请求必增大 GCD、减少 chunk 数）。",
+        "baseline": "三图 GCD=1024，共 10 块。默认最小块长 256，最大块数 128。",
+        "mutation": "6889 与 1024 互质，GCD 变为 1。若打包将需 17,129 块，准入函数返回 False。",
+        "latencyDelta": "未测量该请求的等待时间",
+        "throughputDelta": "无法从四图实验推算吞吐",
+        "memoryOrRisk": "此请求不能加入当前候选批，实际排队取决于后续请求与资源。",
+        "explanation": "移除一个成员且剩余批非空，GCD 不减，块数不增。移除一个 3072 后 GCD 仍是 1024。另测四图单步和 12 请求追踪不能归因到这个反例。",
         "chapter": "06_MixFusion混合分辨率批处理原理与实测",
     },
     {
@@ -937,13 +968,13 @@ WHATIF_SCENARIOS = [
         "title": "Ascend NPU 序列并行误用流事件同步异步 HCCL 或 A5 混开 AIV",
         "framework": "vLLM-Omni",
         "chain": "C6",
-        "toggleLabel": "Ascend NPUOverlapUlysses 误配对称 Event / AIV mode=3 / <3 MiB 强切",
+        "toggleLabel": "Ascend 均分阈值、显式分块与 A5 参数",
         "baseline": "正确非对称同步 (NPU Event + Work.wait()) + [2,10,2] + A5 mode=2 (AICPU)",
-        "mutation": "流事件不观测异步 HCCL 引发数据竞态；A5 AIV(3) 与重叠硬件互斥；<3 MiB 强切被 ~0.2 ms 启动税反噬",
-        "latencyDelta": "小张量重叠负加速 / 竞态错误",
-        "throughputDelta": "A5 调度冲突或数值损坏",
+        "mutation": "A5 显式 mode=3 搭配重叠被此版拒绝。均分每 peer 单块不足 3 MiB 会退回普通交换。",
+        "latencyDelta": "回退后需单独测量",
+        "throughputDelta": "校验不通过时没有性能结果",
         "memoryOrRisk": "Ascend 910B/A5 异构运行时语义与 CUDA Copy-Engine 截然不同",
-        "explanation": "Ascend 无独立 Copy Engine，必须区分计算流→侧流 (NPU Event) 与侧流→计算流 (HCCL Work.wait()) 的双向不对称原语，并遵守 3 MiB 阈值与 A5 AICPU 约束。",
+        "explanation": "区分非对称流同步与分块选择。显式分块验证每卡头数，不套用均分阈值。A5 可选 mode=2。",
         "chapter": "07_Diffusion_Sequence_Parallel与异构硬件实现",
     },
     {
@@ -952,12 +983,12 @@ WHATIF_SCENARIOS = [
         "framework": "SGLang-Omni",
         "chain": "C7",
         "toggleLabel": "用普通清队列 + 阻塞反馈队列替代 response_id 与 drop-oldest",
-        "baseline": "Cascade 停止延迟 0.17 s · 漏读率 0.4% · 3 级播放感知提交准确对账历史",
-        "mutation": "在途已出队旧音频击穿打断污染新轮次；有环播放进度回传反压触发环路死锁；历史混入未听文本产生幻觉",
-        "latencyDelta": "死锁挂死或旧语音串音",
-        "throughputDelta": "会话可用性崩溃",
-        "memoryOrRisk": "有环图反压死锁 + 幻觉上下文记忆不可恢复",
-        "explanation": "全双工交互的工程底线是“response_id 全链路过滤 + drop-oldest 非阻塞反馈边 + ForcedAligner 3 级播放感知历史提交”三位一体。",
+        "baseline": "27B 级联单会话平均停止 0.17 s，漏读率 0.4%。无下述修改的同条件测量。",
+        "mutation": "若只清队列，已经出队的旧音频仍可能到达。阻塞反馈可能形成循环等待。",
+        "latencyDelta": "需追踪取消后的尾块",
+        "throughputDelta": "未测量",
+        "memoryOrRisk": "检查迟到块与未听文本进入历史的风险。",
+        "explanation": "级联示例区分内部取消标识与客户端截断事件；非阻塞反馈和历史校准须按会话模式验证。",
         "chapter": "11_Full-Duplex全双工交互式运行时",
     },
 ]
@@ -965,17 +996,17 @@ WHATIF_SCENARIOS = [
 SOURCES = [
     {"id": "#1", "priority": "S", "framework": "vLLM-Omni", "date": "2026-02-02", "title": "vLLM-Omni: Fully Disaggregated Serving for Any-to-Any Multimodal Models (arXiv:2602.02204v1)", "url": "https://arxiv.org/abs/2602.02204v1", "summary": "提出 Stage Graph 三函数抽象（PreProcess/Forward/Transfer）与 Unified Connector，打破传统 LLM Step-Centric 范式。"},
     {"id": "#2", "priority": "S", "framework": "vLLM-Omni", "date": "2026-07-01", "title": "Experience and Lessons Learned from Serving Multi-Stage Qwen3-Omni in vLLM-Omni", "url": "https://vllm.ai/blog/2026-07-01-qwen3-omni-optimization", "summary": "复盘 Qwen3-Omni 三阶段 6 层递进优化，3 卡 c=64 吞吐提 5.42×、TTFP 降 89.3%，Talker 步间气泡 2.8 ms→41 µs。"},
-    {"id": "#3", "priority": "S", "framework": "vLLM-Omni", "date": "2026-10-07", "title": "vLLM-Omni Technical Report: A Unified Serving Runtime for Omni-Modality Generation (arXiv:2610.09307v1)", "url": "https://arxiv.org/abs/2610.09307v1", "summary": "34 页系统全景：3 层配置、4 类引擎、StagePool、AR→DiT Paged KV、Session 控制、5 硬件平台、VeRL-Omni 与 79 模型线评测。"},
-    {"id": "#4", "priority": "S", "framework": "vLLM-Omni", "date": "2026-12-21", "title": "vLLM-Omni Architecture Overview (Latest Docs)", "url": "https://docs.vllm.ai/projects/vllm-omni/en/latest/design/architecture_overview/", "summary": "锚定 2026 年末代码基线：废除 stage_args 升级 5 层 resolve_omni_config()、MRv2 转正移除 V1、事件驱动 Orchestrator 默认与 7 种 D2H2D Connector。"},
+    {"id": "#3", "priority": "S", "framework": "vLLM-Omni", "date": "2026-10-07", "title": "vLLM-Omni Technical Report: A Unified Serving Runtime for Omni-Modality Generation (arXiv:2610.09307v1)", "url": "https://arxiv.org/abs/2610.09307v1", "summary": "34 页报告，表 2 列出 79 条模型线，性能章节覆盖其中一部分。"},
+    {"id": "#4", "priority": "S", "framework": "vLLM-Omni", "date": "2026-12-21", "title": "vLLM-Omni Architecture Overview (Latest Docs)", "url": "https://docs.vllm.ai/projects/vllm-omni/en/latest/design/architecture_overview/", "summary": "配置、执行器和编排综述。连接器的设备路径应另查对应实现和部署。"},
     {"id": "#5", "priority": "S", "framework": "vLLM-Omni", "date": "2026-12", "title": "Diffusion Runtime Design", "url": "https://docs.vllm.ai/projects/vllm-omni/en/latest/design/module/diffusion/diffusion_runtime/", "summary": "划定 Diffusion Stage/Worker 进程边界、唯一调度契约 DiffusionSchedulerOutput、五大不变量与 mp 两阶段异步 D2H。"},
     {"id": "#6", "priority": "S", "framework": "vLLM-Omni", "date": "2026-12", "title": "Diffusion Continuous Batching", "url": "https://docs.vllm.ai/projects/vllm-omni/en/latest/design/feature/diffusion_continuous_batching/", "summary": "统一 step_execution × max_num_seqs 四象限，详述 Request vs Step 4 方法合约、7 步 Tick 动态插队与零泄漏状态隔离。"},
     {"id": "#7", "priority": "S", "framework": "vLLM-Omni", "date": "2026-12-07", "title": "MixFusion: Mixed-Resolution Batching for Diffusion", "url": "https://vllm.ai/blog/2026-12-07-mixfusion", "summary": "提出 1D token GCD 零填充切块、预算门控与 3 路能力自适应 Attention 隔离，H200 单步降 13.7%、Ascend 910B1 降 5.8%。"},
     {"id": "#8", "priority": "A", "framework": "vLLM-Omni", "date": "2026-12", "title": "Sequence Parallel Source Design", "url": "https://docs.vllm.ai/projects/vllm-omni/en/latest/design/feature/sequence_parallel/", "summary": "揭示 _sp_plan 钩子、Ulysses/UAA/Ring/USP/2D 并行源码机制及 CUDA 零 SM Copy-Engine vs Ascend NPU 侧流 HCCL 底层差异。"},
     {"id": "#9", "priority": "S", "framework": "SGLang-Omni", "date": "2026-10+", "title": "SGLang-Omni Official Architecture (Developer Reference)", "url": "https://sgl-project.github.io/sglang-omni/developer_reference/main.html", "summary": "定义 HTTP→Client→Coordinator→Stage→Scheduler→ModelRunner 极简分层调用链与静态配置三消费组边界。"},
-    {"id": "#10", "priority": "S", "framework": "SGLang-Omni", "date": "2026-10+", "title": "Pipeline Internal Design (Developer Reference)", "url": "https://sgl-project.github.io/sglang-omni/developer_reference/pipeline.html", "summary": "深入剖析纯 IO 壳 Stage、5 类 Scheduler（含 UMMController 与 DFlash/EAGLE3 校验）、AggregatedInput Fan-in 与 1 GiB 整流驱逐。"},
-    {"id": "#11", "priority": "S", "framework": "SGLang-Omni", "date": "2026-10+", "title": "Communication Design (Developer Reference)", "url": "https://sgl-project.github.io/sglang-omni/developer_reference/communication.html", "summary": "详述 ZMQ 控制面与 4 层放置感知零拷贝数据面（LOCAL_OBJECT / Direct & 64 KiB Pooled CUDA IPC + stranded_slots / SHM / Mooncake P2P）。"},
-    {"id": "#12", "priority": "S", "framework": "SGLang-Omni", "date": "2026-10-13", "title": "SPG Topology: High-Performance Multi-Stage Pipeline Framework for Omni Models", "url": "https://www.sglang.io/blog/spg-topology", "summary": "提出 SPG 五元组 T=(G,π,r,q,μ)、3 大可测特征、7 种拓扑模式（含同卡 MPS+IPC 权重共享）与单卡 H200 18 模型全胜基准。"},
-    {"id": "#13", "priority": "S", "framework": "SGLang-Omni", "date": "2026", "title": "Maintainer 中文指南：Codec、RVQ、Dual AR、Thinker-Talker & CUDA Graph 姊妹篇", "url": "https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/transformers/omni/readme.md", "summary": "从 Fish Audio S2 Pro 与 Qwen3-Omni 模型本质反推“4 可统一 vs 2 必须差异化”边界，揭秘 Dual-AR 统一单 CUDA Graph (55.6→88→126 tok/s)。"},
+    {"id": "#10", "priority": "S", "framework": "SGLang-Omni", "date": "2026-10+", "title": "Pipeline Internal Design (Developer Reference)", "url": "https://sgl-project.github.io/sglang-omni/developer_reference/pipeline.html", "summary": "多输入汇聚与背压。已开始的语音流另查 speech_streaming.py。"},
+    {"id": "#11", "priority": "S", "framework": "SGLang-Omni", "date": "2026-10+", "title": "Communication Design (Developer Reference)", "url": "https://sgl-project.github.io/sglang-omni/developer_reference/communication.html", "summary": "普通载荷按放置选路。分页 KV 有单独的通信契约。"},
+    {"id": "#12", "priority": "S", "framework": "SGLang-Omni", "date": "2026-10-13", "title": "SPG Topology: High-Performance Multi-Stage Pipeline Framework for Omni Models", "url": "https://www.sglang.io/blog/spg-topology", "summary": "SPG 五元组及 18 模型匿名比较。三副本实验不能单独归因于 MPS 或 IPC。"},
+    {"id": "#13", "priority": "S", "framework": "SGLang-Omni", "date": "2026", "title": "Maintainer 中文指南：Codec、RVQ、Dual AR、Thinker-Talker & CUDA Graph 姊妹篇", "url": "https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/f11e8dee54a11b3d382208eabe7633745c1578ff/transformers/omni/readme.md", "summary": "模型与图捕获的教学资料，具体层数、帧率和采样规则以检查点与运行代码为准。"},
     {"id": "#14", "priority": "A", "framework": "SGLang-Omni", "date": "2026-10-20", "title": "Unified Runtime for Full-Duplex Interactive Intelligence with SGLang Omni", "url": "https://www.sglang.io/blog/omni-interactive-runtime", "summary": "提出 Graph→Persistent Session→SPG 统一全双工运行时，攻克 response_id 打断、3 级播放感知提交、drop-oldest 反馈边与 Full-Duplex-Bench。"},
 ]
 
@@ -1002,6 +1033,34 @@ def short_label(filename: str) -> str:
     if len(parts) == 2 and re.match(r"^\d+[A-Z]?$", parts[0]):
         return f"{parts[0]} {parts[1].replace('_', ' ')}"
     return base.replace("_", " ")
+
+
+def read_qwen_sweep(markdown: str) -> list[dict]:
+    """Read chapter 04 figures 7–9 once for both the widget and Lab 3."""
+    sweep = [{} for _ in range(5)]
+    metrics = {"7": "qps", "8": "rtf", "9": "ttfp"}
+    metric = None
+    for line in markdown.splitlines():
+        if not line.startswith("|"):
+            metric = None
+            continue
+        cols = line.split("|")
+        figure = re.search(r"Figure ([789])\b", cols[1])
+        if figure:
+            metric = metrics[figure[1]]
+        c = re.search(r"\bc\s*=\s*(1|16|32|64)\b", cols[2]) if len(cols) > 2 else None
+        if not metric or not c:
+            continue
+        for i, cell in enumerate(cols[3:8]):
+            entry = sweep[i].setdefault(c[1], {})
+            if metric in entry:
+                raise ValueError(f"Duplicate chapter 04 measurement: {metric}, {c[1]}, {i}")
+            value = cell.strip(" *`")
+            entry[metric] = int(value) if metric == "ttfp" else float(value)
+    if any(set(stage) != {"1", "16", "32", "64"} or
+           any(set(row) != set(metrics.values()) for row in stage.values()) for stage in sweep):
+        raise ValueError("Expected 60 measurements in chapter 04 figures 7–9")
+    return sweep
 
 
 def main() -> int:
@@ -1058,6 +1117,7 @@ def main() -> int:
             chapters.append({
                 "id": cid,
                 "filename": fname,
+                "referenceIds": CHAPTER_SOURCES[cid.split("_", 1)[0]].split(),
                 "label": short_label(fname),
                 "title": title,
                 "partId": part_id,
@@ -1098,6 +1158,13 @@ def main() -> int:
         if ch_ids:
             parts_out.append({"id": part_id, "title": part_title, "chapters": ch_ids})
 
+    if missing_chapters:
+        raise ValueError(f"Missing chapters: {missing_chapters}")
+    for group, keys in {**CHAPTER_SOURCES, **FIGURE_SOURCES}.items():
+        for key in keys.split():
+            if key not in REFERENCES:
+                raise ValueError(f"Unknown source {key} in {group}")
+
     # Merge curated chapter links with scanned chapter mentions on CONFIG_ITEMS
     config_items_out = []
     for item in CONFIG_ITEMS:
@@ -1130,8 +1197,11 @@ def main() -> int:
             })
 
     payload = {
-        "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "version": "v2.0",
+        "sourceAsOf": "2026-12-25",
+        "sourceRevisions": {"vLLM-Omni": VLLM, "SGLang-Omni": SGLANG},
+        "references": REFERENCES,
+        "figureSources": {k: v.split() for k, v in FIGURE_SOURCES.items()},
+        "version": "v3.0",
         "title": "全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni",
         "stats": {
             "expectedChapters": expected_count,
@@ -1157,6 +1227,7 @@ def main() -> int:
         "chapterSystemMeta": CHAPTER_SYSTEM_META,
         "causalChains": CAUSAL_CHAINS,
         "traceSteps": TRACE_STEPS,
+        "qwenSweep": read_qwen_sweep(next(c["markdown"] for c in chapters if c["id"].startswith("04_"))),
         "glossary": glossary_out,
         "configItems": config_items_out,
         "whatIfScenarios": WHATIF_SCENARIOS,

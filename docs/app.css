@@ -2366,3 +2366,31 @@ svg.arch-svg {
   .mermaid-card, .code-card, .arch-diagram-slot, .widget-card, table { break-inside: avoid; }
   .ascii-svg { max-width: 100% !important; height: auto !important; }
 }
+
+/* Keep links adjacent to the benchmark or call site. The modal lists broader context separately. */
+button.ev-tag { cursor: pointer; }
+button.ev-tag:hover, button.ev-tag:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+#source-dialog {
+  width: min(570px, 94vw);
+  max-height: 82dvh;
+  margin: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0;
+  color: var(--text);
+  background: var(--bg-elev);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.65;
+}
+#source-dialog::backdrop { background: rgb(0 14 40 / 44%); }
+#source-dialog form { position: sticky; top: 0; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
+#source-dialog button { padding: 6px 10px; flex-shrink: 0; color: var(--text); background: var(--bg-code); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+#source-body { padding: 0 18px 18px; }
+#source-body h3 { margin: 18px 0 6px; font-size: 15px; }
+#source-body p { margin: 12px 0; color: var(--text-muted); }
+#source-body small { display: block; font-size: 13px; color: var(--text-muted); }
+#source-body a { display: block; padding-top: 9px; color: var(--accent); text-underline-offset: 3px; }
+.arch-citations { font-size: 12px; line-height: 1.8; margin-top: 6px; display: flex; flex-wrap: wrap; column-gap: 14px; }
+.arch-citations a { color: var(--accent); }

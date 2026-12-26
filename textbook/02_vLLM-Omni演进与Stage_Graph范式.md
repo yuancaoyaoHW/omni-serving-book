@@ -2,11 +2,11 @@
 
 ## 1. 为什么传统 LLM 引擎跑不动全模态语音回复？
 
-**同一条用户请求，在全模态模型里要先后穿过性格截然不同的三段计算；把它们硬塞进传统 LLM 引擎的单步解码循环里，批处理和显存优化会瞬间失效。** `[B]`
+**语音回复通常需要文本解码、逐帧声学生成和波形重建。三种计算适合的批大小、缓存与调度周期不同。** `[B]`
 
-**盯住一条真实请求走一遍。** 假设用户发来一段视频并提问：「请看这段上海街景并语音回复」。在 Qwen3-Omni 的官方视频基准里，这条请求平均输入 **`841.6`（约 `842`）个 token**：先由 `30B` 大脑（Thinker）生成 **`150.9`（约 `151`）个文本 token**，再由 `3B` 声学主干（Talker）展开成 **`545.4`（约 `545`）个音频码本 token**，最后交给 `200M` 声码器（Code2Wav）并行合成为波形 `[B]`。
+**以视频问答为例。** 用户发来一段街景视频并要求用语音回答。Thinker 生成文本，Talker 预测音频帧，Code2Wav 把码本序列还原为波形。[原论文 §4.2](https://arxiv.org/html/2602.02204v1#S4.SS2) 给出的这类任务平均输入为 841.6 个 token，文本和音频输出均值分别为 150.9 个 token 和 545.4 个时间步。这些是样本均值。`[B]`
 
-**三段路为什么不能共用同一台引擎？** 文本只需 151 步重算力计算；音频码本却要跑 **`3.6×`** 长的极短高频循环，独自吃掉全链路 **`>70%–80%`** 的延迟；声码器根本没有自回归循环，按块并行压制即可。一旦在传统引擎外部手写 `generate()` 胶水把三段硬串在一起，Continuous Batching 与 Chunked Prefill 会全军覆没——拆成独立 Stage Graph 后，Qwen3-Omni 实测 JCT 直降 **`91.4%`**、RTF 直降 **`90.7%`** `[B]`。
+**如何安排三段计算？** 上述音频输出步数约为文本输出的 3.6 倍，声码器则按块并行处理。拆成不同 Stage 后可以独立选择调度与资源配置。论文测得整套 vLLM-Omni 相对 Transformers 基线的 JCT 降低 91.4%、RTF 降低 90.7%，其中还包含图编译等实现差异。`[B]`
 
 **注意：逻辑 Stage 不等于操作系统进程。** 一个 Stage 只是拥有独立执行策略与性能目标的逻辑单元，部署时既可以拆卡隔离（如 30B Thinker 与 3B Talker 分卡），也可以同进程/同卡融合（如 Cosmos3 MoT 双塔共置单 Diffusion Stage）`[B]`。
 
@@ -20,19 +20,19 @@
 
 - **所属教材**：《全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni》
 - **版本与资料基线**：
-  - `[Priority S]` 2026-02 原始论文：`arXiv:2602.02204v1`（基于 `vLLM 0.12.0`）
-  - `[Priority S]` 2026-10 技术报告：`arXiv:2610.09307v1`（34 页，独立测量基准 commit `ee8fdab1d`）
-  - `[Priority S]` 2026-12 最新架构文档：`design/architecture_overview/`（2026-12-21）及 `module/{entrypoints,engine_orchestration,stage_runtime,ar_runtime}/`
+  - `[Priority S]` [2026-02 原始论文](https://arxiv.org/html/2602.02204v1)（基于 `vLLM 0.12.0`）
+  - `[Priority S]` [2026-10 技术报告](https://arxiv.org/html/2610.09307v1)（34 页，按各表说明区分运行版本和启动补丁）
+  - `[Priority S]` [2026-12 源码快照与架构说明](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/docs/design/architecture_overview.md)（`cf03eb5b`）
 - **证据分级约定**：`[A]` 官方源码/配置 · `[B]` 官方论文/报告/设计文档 · `[C]` Nightly CI 或第三方基准 · `[D]` 数学推导/工程推论 · `[U]` 未公开/演进中。
 - **全栈坐标**：`L2 · vLLM-Omni 核心运行时与配置编排` · 上游 [01 全模态模型解剖](./01_全模态模型解剖与计算特征.md) → **本章** → 下游 [03 副本池与跨 Stage 传输](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) · [04 Qwen3-Omni 六层优化](./04_Qwen3-Omni多阶段推理六层优化复盘.md) · [05 Diffusion Runtime 与 CB](./05_Diffusion_Runtime与Continuous_Batching.md) · [12 十维架构对决](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)。
-- **反事实雪崩**：把三阶段绑在单体脚本内，Qwen3-Omni RTF 与 JCT 退化超过 **90%** `[B]`；在未补丁的情况下强行全量启用 `ee8fdab1d` 阶段实验性 MRv2，MiniCPM-o 4.5 会因 **13%** 停机异常导致 Whisper WER 从 `1.6%` 暴涨至 `12.9%` `[B]`。
+- **实验边界**：MiniCPM-o 4.5 的实验性 MRv2 配置存在停止异常，Whisper WER 从 `1.6%` 增至 `12.9%`。见[技术报告表 14 及下文](https://arxiv.org/html/2610.09307v1#S5.T14)。`[B]`
 
 **六条架构不变量清单（Module Invariants）**
 
 1. **Stage 本质定义**：Stage 是拥有独立模型组件、执行策略（batching / attention / parallelism / quantization）、资源所有权与性能目标的**逻辑执行单元**，**不强制等同于一个独立 OS 进程** `[B]`（如 Cosmos3 MoT [Mixture-of-Transformers] 双塔共置单 Diffusion Stage，MiniMax-H3 可选单 Stage 共置或双 Stage 分离）。
-2. **Entrypoint 边界（`ENTRY-INV-001/002`）**：Entrypoint 只做参数单次归一化、Stage-0 预处理、输出渲染与连接取消，**绝不实现跨 Stage 路由或生命周期策略**；`vllm_omni/protocol/**` 严禁反向依赖 `engine/entrypoints/model_executor/worker/clients` `[A][B]`。
+2. **Entrypoint 边界（`ENTRY-INV-001/002`）**：Entrypoint 只做参数单次归一化、Stage-0 预处理、输出渲染与连接取消，**绝不实现跨 Stage 路由或生命周期策略**；`vllm_omni/protocol/` 严禁反向依赖 `engine/entrypoints/model_executor/worker/clients` `[A][B]`。
 3. **Orchestrator 垄断路由（`ORCH-INV-001/002/100`）**：**仅 Orchestrator 拥有跨 Stage 路由权**，Stage Clients 与 Workers 严禁私自转发下游；请求一旦进入终态必须满足**终态单调性（Terminal Monotonicity）**，严禁再转发新工作 `[A][B]`。
-4. **控制/数据面零混叠**：Orchestrator 绝不介入 Stage 内部 token 级调度、Paged KV 分配或 Diffusion 去噪步循环，也**绝不充当 bulk tensor bus**（大张量一律下沉至 `OmniConnector`）`[B]`。
+4. **控制与数据分层**：Orchestrator 推进请求。引擎负责阶段内调度、KV 分配和去噪。普通载荷可以走 OmniConnector，原生分页 KV 另有专门的连接器契约。`[A][B]`
 5. **配置所有权边界**：历史 `stage_args` 已彻底移除；`PipelineConfig` 是逻辑拓扑唯一真相源，`DeployConfig` 仅管放置/副本/连接器不得改图，per-stage 覆盖优先于全局值，`VllmConfig`/`OmniDiffusionConfig` 仅在目标物理进程内本地物化（transport-safe）`[A][B]`。
 6. **AR 运行时边界（`AR-INV-001/002/003`）**：保留上游 vLLM 调度与 KV 语义；多模态数据须经显式适配器（如 `SchedulingMetadataAdapter`）转换；Worker 与 Model Runner 严禁执行跨 Stage 路由 `[A][B]`。
 
@@ -121,14 +121,14 @@ flowchart LR
 | 评测模型 | 测试负载与部署配置 | 对比基线 | vLLM-Omni 实测收益 | 暴露出的系统级根因 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Qwen2.5-Omni** (7B Thinker + Talker + DiT Vocoder) | `librispeech_asr` / `food101` / `ucf101-subset` 各前 100 条；2×80GB（Thinker TP=2, Talker dev-1, Vocoder dev-0） | HF Transformers | RTF 降 **`61.4%`**，JCT 降 **`61.6%`**；Thinker TPS **`1.29×`**，Talker TPS **`1.97×`** | 脱离手工脚本后重获批调度与算子复用 |
-| **Qwen3-Omni** (30B Thinker + Talker + CNN Vocoder) | 同上三模态各 100 条；2×80GB 同拓扑 | HF Transformers | RTF 降 **`90.7%`**，JCT 降 **`91.4%`**；Thinker TPS **`12.97×`**，Talker TPS **`7.98×`** | 30B Thinker 更好地摊销执行图编译与流水线收益；视频任务平均输入 `841.6` tok、输出文本 `150.9` tok、输出音频 **`545.4` tok（~3.6× 膨胀）**，**Talker 占总延迟 >70%–80%** |
+| **Qwen3-Omni** (30B Thinker + Talker + CNN Vocoder) | 同上三模态各 100 条；2×80GB 同拓扑 | HF Transformers | RTF 降 **`90.7%`**，JCT 降 **`91.4%`**；Thinker TPS **`12.97×`**，Talker TPS **`7.98×`** | 30B Thinker 更好地摊销执行图编译与流水线收益；视频任务平均输入 `841.6` tok、输出文本 `150.9` tok、输出音频 **`545.4` tok（~3.6× 膨胀）**，**Talker 占主导** |
 | **BAGEL** (MoT 理解+生成) | VBench，`1024×1024`，1×80GB | 官方原始实现 | T2I JCT `23.12 → 9.64 s`（**`2.40×`**）；I2I `41.39 → 11.12 s`（**`3.72×`**） | MoT 逻辑拆分为双 Stage 受益于引擎优化 |
 | **MiMo-Audio** (Patch Enc + AR + Patch Dec) | SeedTTS，1×80GB | 官方原始实现（RTF `1.39`） | 无图编译 RTF `0.60`；开启图编译 RTF **`0.12`**（**`11.58×`**） | 轻量高频音频解码极度受益于执行图消除 dispatch 税 |
 | **DiT 微基准** (Qwen-Image/Edit, Wan2.2 T2V/I2V) | VBench（`1024²` 图 / `480×640, 80f` 视频） | HF Diffusers | 整体加速 **`1.26×`** | 复用 vLLM 算子与 FlashAttention 后端 |
 | **Unified Connector 传输开销** (Table 1) | Qwen2.5-Omni 跨 Stage 数据交接 | SHM vs Mooncake | **SHM**：Thinker2Talker `5.49 ms`，Talker2Vocoder `0.53 ms`<br>**Mooncake**：`8.28 ms` / `3.34 ms` | 相对数十秒端到端耗时，连接器纯传输延迟占比极小 |
 
 > [!TIP]
-> 注意 2026-02 论文 Fig. 7 留下的核心伏笔：**音频输出 token 数（`545.4`）约为文本输出（`150.9`）的 3.6 倍，导致 Talker 占据全链路 70%–80% 以上延迟** `[B]`。这一发现直接催生了后续的 `async_chunk`、差异化 CUDA Graph、非阻塞 `Async Output` 以及选择性多副本扩展（详见 [第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md)）。
+> [论文图 7](https://arxiv.org/html/2602.02204v1#S4.F7) 中 Talker 约占总时间的七到八成。视频任务的 `545.4 / 150.9 ≈ 3.61` 描述输出步数比。后续分析要把步数、每步耗时与阶段重叠分开看，详见[第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md)。`[B][D]`
 
 ---
 
@@ -145,7 +145,7 @@ flowchart LR
 2. **Deploy Overlay**：在不改动 Pipeline 定义的前提下，特化设备放置、连接器选择、流式边开关、默认采样参数与硬件覆盖项；
 3. **Parallel Strategy（可选）**：将副本内并行轴（TP/DP）与 Stage 副本数展开为具体物理拓扑，并由单一工厂路径解析。
 
-依托这套抽象，vLLM-Omni 在统一运行时之上同时承接了 **7 大外部服务表面**（HTTP/SSE Chat、HTTP/SSE/WS Speech TTS、HTTP Images、HTTP Async/Sync Videos、WS Video Realtime、实验性 WS `/v1/duplex`、二进制 msgpack WS **OpenPI Robot**）以及横跨 **6 大架构工作负载族的 79 条独立模型线** `[B]`（`2610.09307v1` §4.1–§4.2, Tables 1–2）：
+[技术报告表 1](https://arxiv.org/html/2610.09307v1#S4.T1) 覆盖 7 类服务接口，包括 HTTP/SSE Chat、HTTP/SSE/WS Speech TTS、HTTP Images、HTTP Async/Sync Videos、WS Video Realtime、实验性 WS `/v1/duplex` 与 OpenPI Robot。[表 2](https://arxiv.org/html/2610.09307v1#S4.T2) 的 79 行记录六类工作负载中受支持的模型线。报告只对其中一部分做了性能实验。`[B]`
 
 | 工作负载族（Table 2 细分类） | 模型线数量 | 代表模型与典型拓扑特征 |
 | :--- | :---: | :--- |
@@ -168,13 +168,13 @@ flowchart LR
 
 正因为 Stage 被定义为逻辑执行单元而非死板的进程边界，四类旗舰全模态模型得以按需映射 `[B]`（`architecture_overview/`）：
 - **Qwen3-Omni**：拆为 `Thinker (AR) → Talker (AR) → Code2Wav (Gen)` 三独立 Stage，Thinker 可量化（ModelOpt FP8/NVFP4 或 AutoRound，编码器保持 BF16），Code2Wav 保持 BF16；
-- **HunyuanImage-3.0**：既可部署为 AR-only、DiT-only，也可部署为经 Connector 传递 Paged KV 的双 Stage `AR → DiT`（DiT 步级批处理 `>1 req` 因混合因果与全注意力需使用 `TORCH_SDPA`）；
+- **混合图像生成**：HunyuanImage-3.0 可采用[原生 KV 转移](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/hunyuan-image-3-mooncakeconnector.yaml#L54-L65)，由调度器管理 DiT 目标页。与之对照，[GLM-Image](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/deploy/glm_image.yaml#L10-L35)传递离散先验 ID。两种连接方式不能按同一套 KV 带宽估算。`[A]`
 - **MiniMax-H3**：标准模式在单个注册 Diffusion Stage 内划分 3 个逻辑组件边界（Qwen3-VL Text Encoder + `FL2VA/Ref2VA` DiT + 视听 VAE）；也可切换为分离拓扑 Stage 0（编码器）→ Stage 1（DiT + VAE 解码器）；
 - **Cosmos3**：统一 MoT 双塔（Reasoner Tower AR 因果注意力 + Generator Tower Diffusion 全注意力交叉关注 Reasoner K/V）默认在**单个 Diffusion Stage**（`Cosmos3OmniDiffusersPipeline`）内共同实例化，通过模型级 CPU Offload 在两阶段间换入/换出。
 
 ### 3.3 Per-Stage V1/MRv2 混排与 commit `ee8fdab1d` 三大缺陷透明审计
 
-在 2026-10 报告阶段，vLLM-Omni 引入了实验性的 **Model Runner V2（MRv2）**，并允许**同一条流水线内不同 Stage 独立选择 V1 或 MRv2**（当时在 CUDA 上仅 Qwen3-TTS 默认启用 MRv2，Qwen3-Omni / MiniCPM-o 4.5 / Higgs Audio v3 / MOSS-TTS-Local / CosyVoice3 默认 V1 并提供 opt-in MRv2 profile，非 CUDA 平台维持 V1）`[B]`。
+在 2026-10 报告阶段，vLLM-Omni 引入了实验性的 **Model Runner V2（MRv2）**，并允许**同一条流水线内不同 Stage 独立选择 V1 或 MRv2**（当时在 CUDA 上仅 Qwen3-TTS 默认启用 MRv2，Qwen3-Omni / MiniCPM-o 4.5 / Higgs Audio v3 / MOSS-TTS-Local / CosyVoice3 默认 V1 并提供 opt-in MRv2 profile，非 CUDA 平台维持 V1）`[B]`。 [原报告 §5.2 与表 3](https://arxiv.org/html/2610.09307v1#S5.T3)给出了默认 V1、MRv2 与已知补丁的对照。
 
 **MRv2 的核心技术突破**在于：把每请求采样与生成状态**常驻设备端（on-device）**，并支持重放覆盖纯张量辅助输出（tensor-only auxiliary outputs）的 **FULL CUDA Graphs**，同时提供模型钩子以直接向下一阶段传递 sampled-token embeddings。其带来的性能跃升极为震撼 `[B]`：
 - **Qwen3-Omni（2× H200, Fixed-Len-2500/900, `async_chunk` ON, Table 3）**：在 $C=32$ 并发下，MRv2 相比默认 V1 将 Mean TTFP 从 `1064.6 ms` 压至 **`500.4 ms`（−53.0%）**，Mean E2EL 从 `75.06 s` 压至 **`39.53 s`（1.90×）**，Mean RTF 从 `0.423` 压至 **`0.212`（2.00×）**（代价是 Thinker TTFT 略微上升：`322.2 → 336.3 ms`）。完整并发扫频如下 `[B]`：
@@ -231,6 +231,8 @@ flowchart LR
 
 ### 4.1 彻底移除 `stage_args`：5 层单向配置解析流水线
 
+下图按[配置解析入口](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/config/resolver.py#L216-L252)展开。核对某个配置时，先确定使用的部署文件和平台覆盖，再读最终的 Stage 参数。`[A]`
+
 早期 `stage_args` YAML 把模型拓扑、并行参数、设备 ID 与引擎启动参数混杂在同一张字典表里，导致新增硬件平台或修改部署副本数时极易破坏模型图一致性。2026-12 最新代码**彻底移除了历史 `stage_args` 路径**，确立了严格的 **5 层单向配置解析流水线** `[A][B]`（`architecture_overview/#configuration-and-runtime-resolution`）：
 
 ```mermaid
@@ -276,13 +278,13 @@ flowchart LR
 在修补完 2026-10 暴露的跨模型状态假设、采样域隔离与停机正确性问题后，2026-12 最新 AR & Generation Runtime（`design/module/ar_runtime/`）已将 **MRv2 全面转正**，并**移除了历史 V1 后台构建器及 GPU/NPU/XPU V1 Runner** `[A][B]`。当前标准 AR/Generation 执行栈由六大核心组件协同：
 
 - **`OmniARScheduler` / `OmniGenerationScheduler` + `OmniSchedulingCoordinator`**：复用上游 vLLM 调度主循环，新增 `RequestStatus.WAITING_FOR_CHUNK`（停放等待上游块数据的预热请求，不阻塞同批其它健康请求）；
-- **不可重放阶段的抢占免疫（`reserved_blocks`）**：对于声明了 `recompute_preemption: "fail"` 的阶段（如 Qwen3-Omni Talker，因解码步输入混合了不可由 layer-0 token ID 重建的 residual layers 1..7 及 `last_talker_hidden`），调度器在准入阶段提前为其锁定 `reserved_blocks`，从源头防止显存紧张时触发重算抢占导致请求崩溃 `[A]`；
+- **不可重放阶段的抢占策略**：Qwen3-Omni Talker 的 layer-0 token ID 无法恢复[指定模型](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/blob/12a3ac6661e685620bbc6616b7217b26469a81dd/config.json)的其余 15 组码本与 `last_talker_hidden`。[预留机制](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/core/sched/preemption_reserve.py#L3-L8)按后续需求估计准入容量，无法保证永不抢占。若仍触发不可重放的抢占，`recompute_preemption="fail"` 将[结束请求并报告输出截断](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/core/sched/omni_scheduler_mixin.py#L885-L903)。`[A]`
 - **`OmniARModelRunner` / `OmniGenerationModelRunner`**：精细化 KV Cache 可用显存估算（主动剔除 PyTorch 缓存分配器中尚未分配的 CUDA Graph pool 保留内存，防止 OOM），并为每个请求暴露 `get_request_errors()` 局部错误掩码——单条请求异常仅标记自身 `FINISHED_ERROR`，**绝不污染同批正在解码的健康请求** `[A][B]`；
 - **`OmniAsyncOutput` + `NativeOutputWorker` + `OmniRunnerDataPlane`**：按 dtype/device 分组在环形容量槽位上异步完成 D2H 拷贝与 Connector 发布（详见 [第 04 章](./04_Qwen3-Omni多阶段推理六层优化复盘.md) 第 4 层拆解）。
 
 ### 4.3 事件驱动 `Orchestrator` 控制面与完整推进状态机
 
-在控制面侧，2026-12 主干通过 **PR `#8675`** 将 `Orchestrator` 从“仅 Qwen3-TTS 默认事件驱动、其余 1 ms 轮询”全面升级为**默认事件驱动循环**（仅当显式设置环境变量 `VLLM_OMNI_EVENT_DRIVEN_ORCH=0` 时回退至 1 ms 定时器轮询），彻底消除轻负载下的空转 CPU 唤醒与 0–1 ms 随机轮询尾延迟 `[A][B]`。
+2026-12 快照的 [Orchestrator 默认开关](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/engine/orchestrator.py#L123-L143)启用事件驱动，为活跃副本建立读取任务。设置 `VLLM_OMNI_EVENT_DRIVEN_ORCH=0` 可退回定时轮询。事件驱动减少了空闲轮询，对尾延迟的影响需在目标负载上测量。`[A][D]`
 
 ```mermaid
 flowchart TD
@@ -345,7 +347,7 @@ flowchart TD
 
 但控制面只回答了“**逻辑 Stage 如何编排**”，线上大规模服务还有三个更硬核的问题悬而未决：
 - 当某一个 Stage 成为吞吐瓶颈时，**`StagePool` 如何做到无共享通信世界地水平扩容与粘性路由？为何盲目拆卡反而可能跑输单卡融合？**
-- 四类异构载荷（特别是跨范式 `AR → DiT` 的 **Paged KV Block Table**）如何在 7 种 D2H2D `OmniConnector` 上流转？
+- 四类异构载荷如何选择连接器？同样是 AR → DiT，传先验 ID、传完整 KV 载荷和直接导入目标分页有哪些区别？
 - 当交互升级为全双工实时语音、世界模型长时推演与 **VeRL-Omni** RL 训练 Rollout 时，控制面如何托管跨轮次状态与防串音？
 
 请继续阅读 **[第 03 章：vLLM-Omni 副本池、跨 Stage 传输与 Session 控制](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md)**；如果你希望直接看到这套运行时在 Qwen3-Omni 上逐层压榨 5.42× 吞吐与 89.3% TTFP 降幅的实战复盘，可跳转 **[第 04 章：Qwen3-Omni 多阶段推理六层优化复盘](./04_Qwen3-Omni多阶段推理六层优化复盘.md)**；若想对比 SGLang-Omni 对同一拓扑与通信问题的不同解法，可交叉参阅 **[第 08 章：SPG 拓扑理论与部署决策第一性原理](./08_SPG拓扑理论与部署决策第一性原理.md)** 与 **[第 12 章：双框架十维架构对决与口径审计](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)**。

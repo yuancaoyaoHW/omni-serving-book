@@ -1,0 +1,534 @@
+{
+  "sha256": "8bf68b6b058f8a8cdea7be30baf2491f46a76f541d4cbcd1e041dc4eec392cf7",
+  "sourceRevisions": {
+    "vLLM-Omni": "cf03eb5b94b1f95eef495e5d27ebedd81c01288d",
+    "SGLang-Omni": "a75eaf948027a14a34fbf9a7766bf1a8d9d06a48"
+  },
+  "chapters": {
+    "expectedChapters": 15,
+    "chapterCount": 15,
+    "missingChapters": [],
+    "totalLines": 4733,
+    "totalKB": 619.7,
+    "totalMermaid": 27,
+    "totalArchBlueprints": 10,
+    "totalWidgets": 8,
+    "totalLinks": 634,
+    "sourceCount": 14,
+    "configCount": 54,
+    "glossaryCount": 108,
+    "causalChainCount": 8,
+    "traceStepCount": 15,
+    "whatIfCount": 10
+  },
+  "links": {
+    "internal": 334,
+    "external": 634,
+    "uniqueExternal": 250,
+    "chapterFrameworkLinks": {
+      "00": 28,
+      "00B": 46,
+      "01": 15,
+      "02": 7,
+      "03": 30,
+      "04": 15,
+      "05": 9,
+      "06": 5,
+      "07": 10,
+      "08": 11,
+      "09": 27,
+      "10": 25,
+      "11": 10,
+      "12": 70,
+      "附录": 92
+    },
+    "frameworkLinks": 400,
+    "distinctFrameworkURLs": 235,
+    "distinctArxivAnchors": 22,
+    "configUrls": 71,
+    "errors": []
+  },
+  "reader": {
+    "light1440": {
+      "errors": 0,
+      "mmd": 27,
+      "tabs": 30,
+      "blueprints": 10,
+      "widgets": 8,
+      "details": 50,
+      "overflow": 0,
+      "leaks": 0,
+      "ev": 1471
+    },
+    "light390": {
+      "errors": 0,
+      "mmd": 27,
+      "tabs": 30,
+      "blueprints": 10,
+      "widgets": 8,
+      "details": 50,
+      "overflow": 0,
+      "leaks": 0,
+      "ev": 1471
+    },
+    "dark1440": {
+      "errors": 0,
+      "mmd": 27,
+      "tabs": 30,
+      "blueprints": 10,
+      "widgets": 8,
+      "details": 50,
+      "overflow": 0,
+      "leaks": 0,
+      "ev": 1471
+    },
+    "dark390": {
+      "errors": 0,
+      "mmd": 27,
+      "tabs": 30,
+      "blueprints": 10,
+      "widgets": 8,
+      "details": 50,
+      "overflow": 0,
+      "leaks": 0,
+      "ev": 1471
+    }
+  },
+  "interactionAssertions": 224,
+  "checks": {
+    "Qwen3TTSTalker": "WeightShareError",
+    "Qwen3OmniTalker": "WeightShareError",
+    "S2ProSGLangTextModel": "WeightShareError",
+    "FunCosyVoice3SGLangModel": "WeightShareError",
+    "MossTTSLocalSGLangModel": "accepted",
+    "mix_4096_3072_3072": true,
+    "mix_plus_6889": false,
+    "mix_4096_1536_threshold_1024_256": false,
+    "npu_s8192_h24_equal2": 0,
+    "npu_s16384_h24_equal2": 2,
+    "npu_s8192_h56_explicit_2_10_2": 3
+  },
+  "matched": 60,
+  "matrix": [
+    {
+      "metric": "reqps",
+      "concurrency": 1,
+      "stage": "Batch",
+      "book": 0.29,
+      "source": 0.29
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 1,
+      "stage": "Graph",
+      "book": 1.34,
+      "source": 1.34
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 1,
+      "stage": "Chunk",
+      "book": 1.67,
+      "source": 1.67
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 1,
+      "stage": "Output",
+      "book": 1.91,
+      "source": 1.91
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 1,
+      "stage": "Replicas",
+      "book": 1.9,
+      "source": 1.9
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 16,
+      "stage": "Batch",
+      "book": 0.55,
+      "source": 0.55
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 16,
+      "stage": "Graph",
+      "book": 2.74,
+      "source": 2.74
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 16,
+      "stage": "Chunk",
+      "book": 3.01,
+      "source": 3.01
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 16,
+      "stage": "Output",
+      "book": 3.49,
+      "source": 3.49
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 16,
+      "stage": "Replicas",
+      "book": 3.6,
+      "source": 3.6
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 32,
+      "stage": "Batch",
+      "book": 1.09,
+      "source": 1.09
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 32,
+      "stage": "Graph",
+      "book": 5.72,
+      "source": 5.72
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 32,
+      "stage": "Chunk",
+      "book": 5.69,
+      "source": 5.69
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 32,
+      "stage": "Output",
+      "book": 6.55,
+      "source": 6.55
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 32,
+      "stage": "Replicas",
+      "book": 6.77,
+      "source": 6.77
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 64,
+      "stage": "Batch",
+      "book": 2.16,
+      "source": 2.16
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 64,
+      "stage": "Graph",
+      "book": 8.6,
+      "source": 8.6
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 64,
+      "stage": "Chunk",
+      "book": 9.3,
+      "source": 9.3
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 64,
+      "stage": "Output",
+      "book": 11.3,
+      "source": 11.3
+    },
+    {
+      "metric": "reqps",
+      "concurrency": 64,
+      "stage": "Replicas",
+      "book": 11.7,
+      "source": 11.7
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 1,
+      "stage": "Batch",
+      "book": 0.82,
+      "source": 0.82
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 1,
+      "stage": "Graph",
+      "book": 0.19,
+      "source": 0.19
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 1,
+      "stage": "Chunk",
+      "book": 0.16,
+      "source": 0.16
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 1,
+      "stage": "Output",
+      "book": 0.14,
+      "source": 0.14
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 1,
+      "stage": "Replicas",
+      "book": 0.13,
+      "source": 0.13
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 16,
+      "stage": "Batch",
+      "book": 0.93,
+      "source": 0.93
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 16,
+      "stage": "Graph",
+      "book": 0.27,
+      "source": 0.27
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 16,
+      "stage": "Chunk",
+      "book": 0.29,
+      "source": 0.29
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 16,
+      "stage": "Output",
+      "book": 0.23,
+      "source": 0.23
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 16,
+      "stage": "Replicas",
+      "book": 0.23,
+      "source": 0.23
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 32,
+      "stage": "Batch",
+      "book": 0.99,
+      "source": 0.99
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 32,
+      "stage": "Graph",
+      "book": 0.38,
+      "source": 0.38
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 32,
+      "stage": "Chunk",
+      "book": 0.39,
+      "source": 0.39
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 32,
+      "stage": "Output",
+      "book": 0.31,
+      "source": 0.31
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 32,
+      "stage": "Replicas",
+      "book": 0.31,
+      "source": 0.31
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 64,
+      "stage": "Batch",
+      "book": 1.15,
+      "source": 1.15
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 64,
+      "stage": "Graph",
+      "book": 0.59,
+      "source": 0.59
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 64,
+      "stage": "Chunk",
+      "book": 0.63,
+      "source": 0.63
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 64,
+      "stage": "Output",
+      "book": 0.47,
+      "source": 0.47
+    },
+    {
+      "metric": "rtf",
+      "concurrency": 64,
+      "stage": "Replicas",
+      "book": 0.47,
+      "source": 0.47
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 1,
+      "stage": "Batch",
+      "book": 3456.0,
+      "source": 3456.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 1,
+      "stage": "Graph",
+      "book": 745.0,
+      "source": 745.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 1,
+      "stage": "Chunk",
+      "book": 129.0,
+      "source": 129.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 1,
+      "stage": "Output",
+      "book": 121.0,
+      "source": 121.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 1,
+      "stage": "Replicas",
+      "book": 129.0,
+      "source": 129.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 16,
+      "stage": "Batch",
+      "book": 6377.0,
+      "source": 6377.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 16,
+      "stage": "Graph",
+      "book": 1624.0,
+      "source": 1624.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 16,
+      "stage": "Chunk",
+      "book": 315.0,
+      "source": 315.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 16,
+      "stage": "Output",
+      "book": 279.0,
+      "source": 279.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 16,
+      "stage": "Replicas",
+      "book": 280.0,
+      "source": 280.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 32,
+      "stage": "Batch",
+      "book": 5824.0,
+      "source": 5824.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 32,
+      "stage": "Graph",
+      "book": 1932.0,
+      "source": 1932.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 32,
+      "stage": "Chunk",
+      "book": 425.0,
+      "source": 425.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 32,
+      "stage": "Output",
+      "book": 433.0,
+      "source": 433.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 32,
+      "stage": "Replicas",
+      "book": 409.0,
+      "source": 409.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 64,
+      "stage": "Batch",
+      "book": 5884.0,
+      "source": 5884.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 64,
+      "stage": "Graph",
+      "book": 2790.0,
+      "source": 2790.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 64,
+      "stage": "Chunk",
+      "book": 655.0,
+      "source": 655.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 64,
+      "stage": "Output",
+      "book": 631.0,
+      "source": 631.0
+    },
+    {
+      "metric": "ttfp",
+      "concurrency": 64,
+      "stage": "Replicas",
+      "book": 632.0,
+      "source": 632.0
+    }
+  ]
+}

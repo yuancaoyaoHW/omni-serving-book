@@ -23,7 +23,7 @@
     vram: "Lab 2 · SPG 显存与 MPS 副本预算器",
     pipeline: "Lab 3 · Async Chunk 流水线仿真器",
     mixfusion: "Lab 4 · MixFusion 切块与序列并行实验室",
-    tracer: "Lab 5 · 双框架单请求步进追踪器",
+    tracer: "Lab 5 · 双框架分路径追踪器",
     sandbox: "Lab 6 · 配置速查与反事实沙盘",
   };
 
@@ -718,9 +718,65 @@
     });
   }
 
+  const evidenceTypes = {
+    A: "源码或配置。以具体版本、模型和平台下的实际执行分支为准。",
+    B: "作者或项目方公开说明。论文、文档和博客各有适用版本。",
+    C: "外部测量或对照。先检查匿名基线、硬件、工作负载与指标。",
+    D: "作者推导或假设。下列资料提供输入条件，推导本身仍需验证。",
+    U: "尚未核实。下列资料仅供进一步查阅，不能用作已验证的依据。",
+  };
+
+  function openSources(chapter, badge) {
+    const dialog = $("#source-dialog");
+    const grade = badge?.dataset.ev;
+    const local = badge?.closest("tr, p, li, blockquote");
+    const body = $("#source-body");
+    body.replaceChildren();
+    $("#source-title").textContent = chapter.label + " · 资料与适用范围";
+    function line(tag, text) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      body.appendChild(node);
+      return node;
+    }
+    if (grade) line("p", `[${grade}] ${evidenceTypes[grade]}`);
+    const seen = new Set();
+    function addGroup(title, sources) {
+      const unique = sources.filter(({url}) => {
+        if (!url || seen.has(url)) return false;
+        seen.add(url);
+        return true;
+      });
+      if (!unique.length) return;
+      line("h3", title);
+      for (const {title: name, url, scope} of unique) {
+        const a = line("a", name + " ↗");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        if (scope) line("small", scope);
+      }
+    }
+    const inText = (root) => Array.from(root?.querySelectorAll("a.ext-link") || [], a =>
+      ({title: a.textContent.trim() || a.hostname, url: a.href}));
+    const direct = inText(local);
+    if (badge && !direct.length) line("p", "本段未单独标注外链。下方为本章背景资料，不能逐句证明本段结论。");
+    addGroup("本段或本行的原文链接", direct);
+    const rev = DATA.sourceRevisions;
+    addGroup("本章参考 · " + DATA.sourceAsOf, chapter.referenceIds.map(id => DATA.references[id]));
+    line("p", `代码快照　vLLM-Omni ${rev["vLLM-Omni"].slice(0,9)} · SGLang-Omni ${rev["SGLang-Omni"].slice(0,9)}。实验沿用各原文版本。`);
+    addGroup("正文中的其他外链", inText($("#markdown-body")));
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+
   function createEvTag(letter) {
     const upper = letter.toUpperCase();
-    const sp = document.createElement("span");
+    const sp = document.createElement("button");
+    sp.type = "button";
+    sp.title = "查看证据类型与出处";
+    sp.setAttribute("aria-haspopup", "dialog");
+    sp.setAttribute("aria-label", `证据 ${upper}，查看出处`);
     sp.className = `ev-tag ev-badge ev-${upper.toLowerCase()} ev-${upper}`;
     sp.textContent = `[${upper}]`;
     sp.dataset.ev = upper;
@@ -1280,16 +1336,22 @@
     const isRead = readSet.has(cid);
     const ghChapterUrl = `${REPO_URL}/blob/main/textbook/${encodeURIComponent(ch.filename)}`;
     $("#chapter-meta").innerHTML = `
-      <span class="meta-part">${escapeHtml(ch.partTitle)}</span>
+      <span class="meta-part">${escapeHtml(DATA.version)} · ${escapeHtml(ch.partTitle)}</span>
       <span class="meta-pill">${ch.lines} 行 · ${ch.kb} KB</span>
       <span class="meta-pill">蓝图/图: ${(ch.archCount || 0) + (ch.mermaidCount || 0)}</span>
       ${ch.widgetCount ? `<span class="meta-pill">微模型: ${ch.widgetCount}</span>` : ""}
       <span class="meta-pill">A:${ev.A} B:${ev.B} C:${ev.C} D:${ev.D} U:${ev.U}</span>
+      <button type="button" id="btn-sources" class="mark-read-btn" aria-haspopup="dialog">论文与源码 ↗</button>
       <span class="meta-actions">
-        <a class="meta-gh-link" href="${escapeHtml(ghChapterUrl)}" target="_blank" rel="noopener noreferrer">在 GitHub 查看本章节 ↗</a>
+        <a class="meta-gh-link" href="${escapeHtml(ghChapterUrl)}" target="_blank" rel="noopener noreferrer">GitHub 主线原文 ↗</a>
         <button type="button" id="btn-mark-read" class="mark-read-btn${isRead ? " is-read" : ""}">${isRead ? "已读 ✓" : "标记本章已读"}</button>
       </span>
     `;
+    $("#btn-sources").onclick = () => openSources(ch);
+    $("#markdown-body").onclick = (event) => {
+      const badge = event.target.closest(".ev-tag");
+      if (badge) openSources(ch, badge);
+    };
     $("#btn-mark-read")?.addEventListener("click", () => {
       setChapterRead(cid, !readSet.has(cid));
     });
@@ -1339,7 +1401,7 @@
     $("#workspace")?.classList.remove("lab-mode", "layer-lab");
     $("#lab-view").classList.add("hidden");
     $("#chapter-view").classList.remove("hidden");
-    $("#chapter-meta").innerHTML = `<span class="meta-part">全模态推理系统架构与源码导读</span><span class="meta-pill">等待章节构建</span>`;
+    $("#chapter-meta").innerHTML = `<span class="meta-part">${escapeHtml(DATA.version)} · 全模态推理系统架构与源码导读</span><span class="meta-pill">等待章节构建</span>`;
     $("#markdown-body").innerHTML = `
       <h1>全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni</h1>
       <p>当前尚未检测到已编译的教材章节。请在完成 <code>textbook/*.md</code> 撰写后运行 <code>python3 scripts/build_site.py</code>，或点击左侧栏体验 6 大交互式全模态工程实验室。</p>
@@ -1634,7 +1696,7 @@
       res.innerHTML = `
         <div class="search-hit" data-lab-go="topology"><div class="search-hit-title">Lab 1 · 全模态 SPG 拓扑解剖器</div><div class="search-hit-sub">对比 5 大代表模型在 vLLM-Omni 与 SGLang-Omni 下的 Stage 放置与通信层</div></div>
         <div class="search-hit" data-lab-go="mixfusion"><div class="search-hit-title">Lab 4 · MixFusion 切块与序列并行实验室</div><div class="search-hit-sub">实测混合分辨率 GCD 零填充切块、1328² 门控拒绝与 CUDA vs Ascend SP 重叠</div></div>
-        <div class="search-hit" data-lab-go="tracer"><div class="search-hit-title">Lab 5 · 双框架单请求步进追踪器</div><div class="search-hit-sub">S1–S14 并排追踪 vLLM-Omni 与 SGLang-Omni 请求控制面与数据面路径</div></div>
+        <div class="search-hit" data-lab-go="tracer"><div class="search-hit-title">Lab 5 · 双框架分路径追踪器</div><div class="search-hit-sub">语音生成、混合分辨率、原生 KV、序列并行与全双工分路径追踪</div></div>
         <div class="search-hit" data-lab-go="sandbox"><div class="search-hit-title">Lab 6 · 配置速查与反事实沙盘</div><div class="search-hit-sub">浏览全部 ${cfgItems.length} 项真实配置/连接器与 10 组反事实定量推演实验</div></div>
       `;
       res.querySelectorAll("[data-lab-go]").forEach((el) =>
@@ -1775,6 +1837,9 @@
 
   // ---------- Init ----------
   function init() {
+    $("#source-dialog").addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) e.currentTarget.close();
+    });
     const savedTheme = localStorage.getItem(STORAGE_THEME);
     applyTheme(savedTheme === "dark" ? "dark" : "light", false);
     renderSidebar();
@@ -1881,6 +1946,7 @@
 
     // Keyboard shortcuts
     window.addEventListener("keydown", (e) => {
+      if ($("#source-dialog").open) return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       const inInput =
         tag === "INPUT" ||

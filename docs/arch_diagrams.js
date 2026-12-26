@@ -373,15 +373,15 @@
             guideNode(182, 50, 168, "AR-Diffusion", "d"),
         ],
         [
-          "七种连接器与跨范式 KV 直传",
-          "单机共享内存、跨机 RDMA 全线覆盖，",
-          "AR 分页块表可直接直落扩散 KV 池。",
-          guideNode(0, 12, 96, "AR 块表", "b") +
+          "按载荷选择传输接口",
+          "普通消息可走共享内存或设备池。",
+          "分页导入要单独配置 KV Connector。",
+          guideNode(0, 12, 96, "原生 KV", "b") +
             arr("M 99 28 H 118") +
-            guideNode(121, 12, 114, "7 种连接器", "d") +
+            guideNode(121, 12, 114, "Connector", "d") +
             arr("M 238 28 H 257") +
-            guideNode(260, 12, 90, "DiT KV", "a") +
-            guideNote(175, 72, "当前全线 D2H2D · 直连 D2D 在路线图"),
+            guideNode(260, 12, 90, "目标页", "a") +
+            guideNote(175, 72, "Mooncake TE 可选 CPU 或 CUDA 池"),
         ],
         [
           "五类硬件平台与 79 条模型线",
@@ -405,9 +405,9 @@
           guideNode(182, 50, 168, "同卡多副本扩吞吐", "b"),
       ],
       [
-        "四层放置感知零拷贝自动降级",
-        "按物理距离自动择路：同进程引用到跨机",
-        "RDMA，节点内彻底消灭主存往返拷贝。",
+        "普通张量按放置选路",
+        "同机池化 IPC 有设备侧复制。",
+        "P2P 不可达时普通消息可经 SHM。",
         guideNode(0, 12, 76, "同进程", "a") +
           arr("M 78 28 H 89") +
           guideNode(91, 12, 76, "直连IPC", "a") +
@@ -415,24 +415,24 @@
           guideNode(182, 12, 78, "池化IPC", "b") +
           arr("M 262 28 H 273") +
           guideNode(275, 12, 75, "RDMA", "d") +
-          guideNote(175, 72, "CommRouter 零开关自动匹配最优路径"),
+          guideNote(175, 72, "KV 页另走专用接口，要求同 TP 的 CUDA IPC"),
       ],
       [
-        "MPS 共享权重压榨单卡算力",
-        "轻量声学模型单实例 GPU 仅忙 27%，",
-        "同卡 3 副本共享只读权重把空转补满。",
+        "并发与显存要分开算",
+        "Qwen3-TTS 在 C=16 下忙碌时间占 27%。",
+        "增加副本前先确认显存能否容纳独立权重。",
         guideNote(0, 16, "单实例 GPU 忙碌 27%", "ev-d", "start", 13) +
           guideNote(350, 16, "空等 73%", "text-muted", "end", 13) +
           box(0, 24, 95, 13, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
           box(98, 24, 252, 13, { fill: "var(--border)", stroke: "none", rx: 2 }) +
-          guideNode(0, 50, 350, "同卡 3 副本 MPS+IPC · 吞吐 1.60×–2.05×", "a"),
+          guideNode(0, 50, 350, "H200 · Qwen3-TTS 三副本流式 1.60× · C=96", "a"),
       ],
       [
-        "统一全双工运行时，H200 全胜",
+        "同一接口承载不同交互模型",
         "一套 /v1/realtime 承接原生、轮次与级联，",
-        "H200 18 项单卡基准吞吐全部第一。",
+        "吞吐对照与交互质量要分开看。",
         guideNode(0, 6, 350, "Graph  →  Persistent Session  →  SPG", "b") +
-          guideNode(0, 50, 168, "H200 18/18 第一", "a") +
+          guideNode(0, 50, 168, "H200 匿名对照", "a") +
           guideNode(182, 50, 168, "三类实时交互统一", "d"),
       ],
     ]);
@@ -493,31 +493,31 @@
           guideNode(0, 12, 130, "图文提示输入", "") +
             arr("M 133 28 H 160") +
             guideNode(163, 12, 187, "AR 分页 KV 块表", "b") +
-            guideNote(175, 72, "无损保留多模态语义与视觉条件"),
+            guideNote(175, 72, "以 HunyuanImage 原生 KV 配置为例"),
         ],
         [
-          "按专用 Key 跨范式直传 KV",
-          "KV 管理器直接提取已完成块表，投递至",
-          "Diffusion 调度器托管的分页 KV 池中。",
+          "原生 KV Connector 导入",
+          "先由扩散调度器预留页，再由连接器",
+          "导入缓存，不启用旧式 need_recv_cache。",
           guideNode(0, 12, 92, "AR 块表", "b") +
             arr("M 95 28 H 116") +
-            guideNode(119, 12, 92, "KV Key", "d") +
+            guideNode(119, 12, 92, "原生接口", "d") +
             arr("M 214 28 H 235") +
             guideNode(238, 12, 112, "DiT 分页 KV", "a") +
-            guideNote(175, 72, "免连续内存拼接转储 · 跨范式无缝交接"),
+            guideNote(175, 72, "kv_transfer_config + paged_scheduler"),
         ],
         [
-          "单卡混批与多卡并行按需选路",
-          "吞吐优先用步级插队或 GCD 混合分辨率，",
-          "高分图低延迟则走 4 模多卡序列并行。",
+          "另例 · Qwen-Image 两种部署",
+          "混分步级打包与多卡 SP 分池测试。",
+          "不要接在上面的原生分页路径后。",
           guideNode(0, 12, 174, "Step CB / MixFusion", "a") +
             guideNode(186, 12, 164, "4 模 Sequence Parallel", "b") +
-            guideNote(175, 72, "注：MixFusion 当前与 SP / Paged KV 互斥"),
+            guideNote(175, 72, "开启 SP 将阻止混分打包，分页模式与混分互斥"),
         ],
         [
-          "两阶段异步泵隐藏大图拷贝",
-          "计算完成先发信号启动下个请求，后台流",
-          "异步把大于 1 MB 的图像写入共享内存。",
+          "独立示例 · mp 请求级输出",
+          "满足异步回传条件时，计算完成与",
+          "图像可读取由两个不同事件通知。",
           guideNode(0, 26, 130, "DiT + VAE 算完", "b") +
             arr("M 133 42 H 154 V 20 H 176") +
             arr("M 154 42 V 64 H 176") +
@@ -538,9 +538,9 @@
       [
         "C3–C4 · 逐拍耦合与跨段传张量",
         "C3 逐拍反馈必须融合或同卡优先级流；",
-        "C4 异构大张量催生零拷贝与 AR→DiT KV。",
+        "C4 传输要先判断载荷，再判断设备放置。",
         guideNode(0, 12, 168, "C3 逐拍反馈 → 融合", "a") +
-          guideNode(182, 12, 168, "C4 大张量 → 零拷贝", "b") +
+          guideNode(182, 12, 168, "C4 载荷 → 接口选择", "b") +
           guideNote(175, 72, "对应 Ch 03 / 08 / 09 / 10"),
       ],
       [
@@ -571,22 +571,22 @@
       const txtW = Math.round((350 * 150.9) / 545.4);
       return guideFigure(id, stacked, "RVQ 1920:1 压缩与 Qwen3-Omni 3.6 倍音频膨胀", [
         [
-          "输出音频按 1920:1 离散化",
+          "Qwen3-Omni 输出的帧间隔",
           "24 kHz 连续波形每秒 24,000 个采样点，",
-          "编解码器压缩成 12.5 Hz，每帧 80 ms。",
+          "12.5 Hz 下每 80 ms 对应 1920 个点。",
           guideNode(0, 12, 182, "24 kHz · 120,000 点", "b") +
             arr("M 185 28 H 214") +
-            guideNode(217, 12, 133, "63 帧 / 5 秒", "a") +
-            guideNote(175, 72, "输出时间压缩比 1920:1（EnCodec 规格）"),
+            guideNode(217, 12, 133, "约 63 帧 / 5 秒", "a") +
+            guideNote(175, 72, "对照 · 经典 24 kHz EnCodec 为 75 帧/秒"),
         ],
         [
-          "第 0 层管语义，残差层补音色",
-          "RVQ 第 0 层承载核心语义与主韵律，",
-          "后续残差层逐级补全音色、气息与细节。",
+          "指定检查点每帧 16 组",
+          "Talker 预测第 0 组，5 层预测网络",
+          "自回归补全 1 到 15 组，不要混淆两种层数。",
           guideNode(0, 12, 154, "Layer 0 · 语义主干", "b") +
             arr("M 157 28 H 182") +
-            guideNode(185, 12, 165, "L1..D-1 · 声学残差", "d") +
-            guideNote(175, 72, "层间不对称性决定大小模型分工"),
+            guideNode(185, 12, 165, "1…15 · 残差组", "d") +
+            guideNote(175, 72, "检查点参数 num_code_groups = 16"),
         ],
         [
           "Qwen3-Omni 音频膨胀 3.6×",
@@ -646,19 +646,19 @@
           guideNote(175, 72, "支持 Paged KV + Prefix Cache 复用"),
       ],
       [
-        "双路投影兼顾字音与韵律",
-        "离散文本锚定字音防偏移并便于安全审核，",
-        "连续隐状态保留说话人语气与副语言信息。",
+        "双路投影在 Talker 侧执行",
+        "文本位置使用 text_projection。",
+        "多模态位置使用 hidden_projection。",
         guideNode(0, 4, 162, "离散文本投影", "b") +
           guideNode(188, 4, 162, "连续隐状态投影", "d") +
           arr("M 81 38 V 47 H 146 V 53") +
           arr("M 269 38 V 47 H 204 V 53") +
-          guideNode(54, 54, 242, "双路锚点送入 Talker", "a"),
+          guideNode(54, 54, 242, "Talker 内合成帧输入", "a"),
       ],
       [
         "Talker 独立异步带 5L MTP",
         "3B Talker 持独立分页 KV 与批调度，",
-        "5L MTP 帧内补残差，末尾接 200M 声码器。",
+        "5 层预测器再补 15 组残差码本。",
         guideNode(0, 12, 108, "Talker 3B", "b") +
           arr("M 111 28 H 126") +
           guideNode(129, 12, 92, "5L MTP", "d") +
@@ -732,16 +732,16 @@
           guideNode(0, 26, 122, "Thinker 输出", "b") +
             arr("M 125 42 H 146 V 20 H 168") +
             arr("M 146 42 V 64 H 168") +
-            guideNode(171, 4, 179, "纯文本直出 (< 1 s)", "a") +
+            guideNode(171, 4, 179, "纯文本直出", "a") +
             guideNode(171, 48, 179, "跳过 Talker / 声码器", "", { dash: "4 3" }),
         ],
         [
           "占位预热与有界安全取消",
           "异步分块启动时提交占位槽消除首包卡顿；",
-          "取消受 shield 保护，异常副本局部摘除。",
+          "取消受 shield 保护，故障按组处理。",
           guideNode(0, 12, 162, "异步分块占位预热", "b") +
             guideNode(182, 12, 168, "有界取消 + 单副本驱逐", "d") +
-            guideNote(175, 72, "asyncio.shield 防取消半截泄漏状态"),
+            guideNote(175, 72, "按条件摘除副本"),
         ],
       ]);
     }
@@ -805,44 +805,41 @@
             guideNote(175, 72, "CFG 正负分支与语音请求稳锁同副本"),
         ],
         [
-          "单副本崩溃局部摘除，不连坐",
-          "单副本触发 EngineDeadError 时原地摘除，",
-          "其余健康副本持续接单，不重启整条流水线。",
+          "独立副本与共享组的故障边界",
+          "仅非共享且仍有健康副本可局部摘除。",
+          "共享权重组故障要终止相关组。",
           guideNode(0, 4, 152, "故障副本 ✕", "d", { dash: "4 3" }) +
             arr("M 155 20 H 184") +
             guideNode(187, 4, 163, "evict_replica 摘除", "d") +
-            guideNode(0, 50, 350, "其余健康副本零中断继续服务", "a"),
+            guideNode(0, 50, 350, "仅在仍有独立副本时继续调度", "a"),
         ],
       ]);
     }
     if (tab === "ar2dit") {
-      return guideFigure(id, stacked, "跨范式 AR 到 DiT 分页 KV 直传与 7 种连接器", [
+      return guideFigure(id, stacked, "AR → DiT：三条不同的交接路径", [
         [
-          "从 AR 块表直接提取分页 KV",
-          "HunyuanImage-3.0 理解图文后直接按块表",
-          "抽取 KV，同时兼容保留多模态伴随张量。",
-          guideNode(0, 12, 154, "AR 分页 KV 块表", "b") +
-            arr("M 157 28 H 184") +
-            guideNode(187, 12, 163, "按块提取 · 免拼接", "a") +
-            guideNote(175, 72, "无需先转储为整块连续大内存"),
+          "HunyuanImage · 旧版载荷",
+          "Omni KV Manager 通过连接器收发，",
+          "下游将收到的 KV 作为模型条件。",
+          guideNode(0, 12, 142, "OmniConnector", "b") +
+            arr("M 146 28 H 172") + guideNode(175, 12, 175, "past_key_values", "d") +
+            guideNote(175, 72, "omni_kv_config · need_recv_cache"),
         ],
         [
-          "七种连接器统一承载四类载荷",
-          "单机默认共享内存，跨机提供 Mooncake、",
-          "Mori、NIXL 与昇腾 Yuanrong 多路后端。",
-          guideNode(0, 12, 98, "SHM 单机", "a") +
-            guideNode(110, 12, 124, "Mooncake/Mori", "b") +
-            guideNode(246, 12, 104, "NIXL/昇腾", "d") +
-            guideNote(175, 72, "当前全线 D2H2D · SHM 5.49 / 0.53 ms"),
+          "HunyuanImage · 原生导入",
+          "调度器先预留目标页，原生 KV 接口导入。",
+          "此时不再用旧版接收管理器。",
+          guideNode(0, 12, 156, "KV Connector", "b") +
+            arr("M 159 28 H 182") + guideNode(185, 12, 165, "目标页池", "a") +
+            guideNote(175, 72, "kv_transfer_config + paged_scheduler"),
         ],
         [
-          "按专用 Key 直落扩散 KV 池",
-          "Diffusion 端拉取后直落调度器预留分页块，",
-          "直接参与去噪注意力，彻底打通两套范式。",
-          guideNode(0, 12, 134, "专用 KV Key", "d") +
-            arr("M 137 28 H 164") +
-            guideNode(167, 12, 183, "Diffusion 分页 KV 池", "a") +
-            guideNote(175, 72, "Qwen3-TTS 单卡融合吞吐横跨 1.20×–2.61×"),
+          "GLM-Image · 离散先验",
+          "AR 产生视觉先验 ID。DiT 按需构造条件，",
+          "不能把这里的传输量按 KV 页估算。",
+          guideNode(0, 12, 136, "AR 生成先验", "d") +
+            arr("M 139 28 H 165") + guideNode(168, 12, 182, "prior_token_ids", "a") +
+            guideNote(175, 72, "编辑输入还可带 prior_token_image_ids"),
         ],
       ]);
     }
@@ -876,7 +873,7 @@
   }
 
   // =========================================================================
-  // 6. qwen3-omni-6stack (Ch 04) — Accurate c=64 batched duty-cycle explanation!
+  // 6. qwen3-omni-6stack (Ch 04) — Separate step traces and concurrency sweeps.
   // =========================================================================
   function renderQwen3Omni6Stack(id, tab, stacked) {
     const arr = (d, t) => guideArrow(id, d, t);
@@ -898,7 +895,7 @@
           guideNode(0, 12, 152, "外层 CUDAGraph", "b") +
             arr("M 155 28 H 180") +
             guideNode(183, 12, 167, "5L compile 无融合", "d") +
-            guideNote(175, 72, "配 reserved_blocks 防残差层抢占崩溃"),
+            guideNote(175, 72, "块预留降低风险，无法重算时请求失败"),
         ],
         [
           "声码器预算桶与 ROCm 护栏",
@@ -921,17 +918,17 @@
             guideNode(125, 12, 102, "首块 4 帧", "a") +
             arr("M 230 28 H 245") +
             guideNode(248, 12, 102, "流式出声", "a") +
-            guideNote(175, 72, "TTFP 2790 → 655 ms（c=1 低至 121 ms）"),
+            guideNote(175, 72, "C=64 · TTFP 2790 → 655 ms"),
         ],
         [
           "同步回传留下 2.8 ms 步间气泡",
-          "每步同步等待 D2H 会卡住整批 64 条请求，",
-          "串联在 8–11 ms 批步长间吃掉 ~25% 算力。",
+          "图 5 的局部轨迹显示同步构包空隙。",
+          "并发数无法直接给出每步的批大小。",
           guideNode(0, 12, 92, "步 k 计算", "b") +
             guideNode(96, 12, 74, "2.8 ms", "d", { dash: "3 2" }) +
             guideNode(174, 12, 96, "步 k+1", "b") +
             guideNode(274, 12, 76, "2.8 ms", "d", { dash: "3 2" }) +
-            guideNote(175, 72, "c=64 整批同步空等 · RTF 停在 0.63"),
+            guideNote(175, 72, "另看 C=64 整体 RTF · 0.63"),
         ],
         [
           "L4 异步输出把气泡压低 68×",
@@ -942,7 +939,7 @@
             guideNode(122, 12, 110, "步 k+1", "a") +
             box(235, 12, 6, 32, { fill: "var(--ev-d)", stroke: "none", rx: 2 }) +
             guideNode(244, 12, 106, "步 k+2", "a") +
-            guideNote(175, 72, "气泡 2.8 ms → 41 µs (−68×) · 吞吐 +22%"),
+            guideNote(175, 72, "局部间隙约为原来的 1/68 · 吞吐另测"),
         ],
       ]);
     }
@@ -971,13 +968,13 @@
           box(e2eW + 3, 68, 350 - e2eW - 3, 13, { fill: "var(--border)", stroke: "none", rx: 2 }),
       ],
       [
-        "警惕长输入下的瓶颈回迁",
-        "输入拉长至 2500 tok 且并发 32 时，单卡",
-        "Thinker 重新饱和，RTF 反弹至 0.732。",
+        "不同负载下副本收益可能反转",
+        "Fixed-Len、C=32 扩下游副本后，",
+        "RTF 由 0.630 升到 0.732，需再定位原因。",
         guideNode(0, 12, 154, "长输入 2500 tok", "d") +
           arr("M 157 28 H 184") +
-          guideNode(187, 12, 163, "单 Thinker 回迁堵死", "d") +
-          guideNote(175, 72, "副本配比须随输入输出比动态调整"),
+          guideNode(187, 12, 163, "检查准入与交接", "d") +
+          guideNote(175, 72, "采集上游批大小、排队时长与跨阶段等待"),
       ],
     ]);
   }
@@ -1084,7 +1081,7 @@
         guideNode(0, 12, 156, "1328² = 6889 互质", "d") +
           arr("M 159 28 H 184") +
           guideNode(187, 12, 163, "块数 > 128 · 拒入", "d") +
-          guideNote(175, 72, "门控边界：chunk ≥ 256 且 chunks ≤ 128"),
+          guideNote(175, 72, "块长 ≥ 最大下限，块数 ≤ 最小上限"),
       ],
       [
         "三路自适应 Attention 硬隔离",
@@ -1093,7 +1090,7 @@
         guideNode(0, 12, 112, "CUDA Varlen", "b") +
           guideNode(122, 12, 114, "Ascend 分桶", "d") +
           guideNode(246, 12, 104, "总长兜底", "") +
-          guideNote(175, 72, "H200 中位等待 14.33 → 0.63 s · PSNR 30.11 dB"),
+          guideNote(175, 72, "另测 12 请求等待中位数 14.33 → 0.63 s"),
       ],
     ]);
   }
@@ -1193,21 +1190,21 @@
           guideNode(155, 50, 195, "回程 Work.wait()! 防脏图", "d"),
       ],
       [
-        "异构头分块 [2, 10, 2] 藏住通信",
-        "把 56 头在 4 卡拆成小首块、大主体、小尾块：",
-        "首块快速起跑，主体算力彻底盖住大块通信。",
+        "显式分块 [2, 10, 2] 先验头数",
+        "56 头分给 4 卡，每卡为 14 头。",
+        "显式分块要匹配头数，重叠收益另测。",
         guideNode(0, 12, 74, "2H 首", "b") +
-          guideNode(82, 12, 186, "10H 主体计算藏通信", "a") +
+          guideNode(82, 12, 186, "主体 10 头", "a") +
           guideNode(276, 12, 74, "2H 尾", "b") +
-          guideNote(175, 72, "单 peer < 3 MiB 自动跳过（避 ~0.2 ms 税）"),
+          guideNote(175, 72, "只有均分路径按单 peer 单块检查 3 MiB"),
       ],
       [
-        "Ascend A5 开重叠必选 AICPU 模式",
-        "A5 芯片必须配置 hccl_expansion_mode=2，",
-        "禁选模式 3 避免抢占向量核；对称内存限 eager。",
+        "A5 的 HCCL 配置约束",
+        "本版拒绝显式 mode=3 与重叠并用。",
+        "可选 mode=2，未指定则走默认组。",
         guideNode(0, 12, 168, "mode=2 AICPU ✓", "a") +
           guideNode(182, 12, 168, "mode=3 AIV ✕", "d") +
-          guideNote(175, 72, "默认 auto 无需 cann-shmem 即可启重叠"),
+          guideNote(175, 72, "配置可用不代表一定有加速"),
       ],
     ]);
   }
@@ -1218,7 +1215,7 @@
   function renderSglangSpgComm(id, tab, stacked) {
     const arr = (d, t) => guideArrow(id, d, t);
     if (tab === "spg") {
-      return guideFigure(id, stacked, "SGLang-Omni SPG 拓扑与 MPS+IPC 权重共享", [
+      return guideFigure(id, stacked, "SGLang-Omni SPG 拓扑、进程并发与共享条件", [
         [
           "从三项可测特征推导进程拓扑",
           "不把模块硬译成独立进程，而是量出同步",
@@ -1229,28 +1226,28 @@
             guideNote(175, 72, "Coordinator 锁副本 · 1 GiB 整流驱逐"),
         ],
         [
-          "轻量语音模型 73% 时间在等 Host",
+          "忙碌率是时间比例",
           "Qwen3-TTS 1.7B 每步发 155 个小核，",
           "c=16 下单实例 GPU 仅忙 27%（7.2/26.9 ms）。",
           guideNote(0, 15, "GPU 有效计算 27%", "ev-a", "start", 13) +
-            guideNote(350, 15, "Host 发射空等 73%", "ev-d", "end", 13) +
+            guideNote(350, 15, "非忙碌时间 73%", "ev-d", "end", 13) +
             box(0, 23, 95, 14, { fill: "var(--ev-a)", stroke: "none", rx: 2 }) +
             box(98, 23, 252, 14, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 2, sw: 1 }) +
-            guideNote(175, 72, "盲目多卡拆分反增延迟，应先同卡填满"),
+            guideNote(175, 72, "需结合时间线识别主机与设备等待"),
         ],
         [
-          "同卡 MPS + IPC 共享只读权重",
-          "同卡起 3 副本由 Leader 共享只读权重，",
-          "各自维持独立 KV，H200 吞吐提至 1.60×–2.05×。",
-          guideNode(0, 12, 122, "Leader 权重", "b") +
+          "MPS 并发与权重共享独立",
+          "Qwen3-TTS 的三副本实验不证明共享。",
+          "共享权重示例可选 MOSS TTS Local。",
+          guideNode(0, 12, 122, "MOSS 权重", "b") +
             arr("M 125 28 H 152") +
-            guideNode(155, 12, 195, "3× 副本独立 KV 并发", "a") +
-            guideNote(175, 72, "Qwen3-TTS 1.60× · CosyVoice3 2.05×"),
+            guideNode(155, 12, 195, "私有 KV / 写入张量", "a") +
+            guideNote(175, 72, "Qwen3-TTS 与 Fish S2 Pro 未通过共享门槛"),
         ],
       ]);
     }
     if (tab === "comm") {
-      return guideFigure(id, stacked, "SGLang-Omni 4 层放置感知零拷贝与 stranded_slots", [
+      return guideFigure(id, stacked, "SGLang-Omni 放置感知传输与 stranded_slots", [
         [
           "Tier 1–2：同进程引用与直连 IPC",
           "同进程零序列化传对象引用；同卡跨进程传",
@@ -1261,17 +1258,17 @@
         ],
         [
           "Tier 3：64 KiB 槽池与防 GPU UAF",
-          "跨卡用 512 MiB×2 连续槽加目标卡事件；",
-          "超时刻意滞留 stranded_slots，绝不复写防崩。",
+          "普通张量写入池后在目标端复制。",
+          "确认超时会隔离槽位，避免过早复用。",
           guideNode(0, 12, 150, "64 KiB 连续槽池", "b") +
             arr("M 153 28 H 178") +
             guideNode(181, 12, 169, "stranded_slots 隔离", "d") +
-            guideNote(175, 72, "支持 MLA 分页 KV 直传与 <=16 KiB 聚包"),
+            guideNote(175, 72, "KV 页另需注册页池、CUDA IPC 与相同 TP"),
         ],
         [
-          "Tier 4：无 etcd 跨节点 RDMA",
+          "Tier 4 · 普通载荷跨节点",
           "MooncakeRelay 预注册内存池消去逐包税，",
-          "接收端单边读并每 1 ms 轮询通知释放信用。",
+          "接收端读并通知，发送端每 1 ms 轮询。",
           guideNode(0, 12, 152, "预注册 512M×2 池", "b") +
             arr("M 155 28 H 180") +
             guideNode(183, 12, 167, "单边 Read + Notify", "a") +
@@ -1286,34 +1283,34 @@
             guideNode(115, 12, 126, "ZMQ DataReady", "a") +
             arr("M 244 28 H 261") +
             guideNode(264, 12, 86, "DataAck", "") +
-            guideNote(175, 72, "CommRouter 零开关自动路由全链路"),
+            guideNote(175, 72, "先发布描述符，再等待传输完成"),
         ],
       ]);
     }
     return guideFigure(id, stacked, "PR #153 Fish Audio S2 Pro Dual AR 统一单 CUDA Graph", [
       [
-        "旧实现每帧 9 步图外开销巨大",
-        "原先仅录 Slow AR，采样与 Fast AR 9 步",
-        "留在图外逐拍同步，S2 Pro 仅 55.6 tok/s。",
-        guideNode(0, 12, 102, "Slow 录图", "b") +
+        "先辨认 55.6 tok/s 的基线",
+        "纯 eager 没有捕图也没有编译。",
+        "只录 Slow AR 的独立数据未提供。",
+        guideNode(0, 12, 102, "Slow eager", "b") +
           arr("M 105 28 H 124") +
-          guideNode(127, 12, 223, "采样 + Fast 9 步 (图外同步)", "d") +
-          guideNote(175, 72, "每帧频繁 Host-Device 同步拖垮吞吐"),
+          guideNode(127, 12, 223, "采样 + Fast 9 步 eager", "d") +
+          guideNote(175, 72, "比较对象均不含声码器"),
       ],
       [
         "延迟录图将三段封进单 CUDA Graph",
         "靠 Deferred Capture、固定地址持久缓冲与",
-        "贪心采样，把 Slow+采样+Fast 9 步合为一图。",
-        guideNode(0, 12, 350, "Slow AR + Greedy + Fast AR 9 步 · 单图", "a") +
-          guideNote(175, 72, "Persistent Buffers 锁址 · 全程零图外同步"),
+        "把 Slow、语义采样与 Fast 残差补全合并。",
+        guideNode(0, 12, 350, "语义可采样 · 残差组 argmax", "a") +
+          guideNote(175, 72, "维持输入与输出缓冲的地址稳定"),
       ],
       [
         "主干稳态吞吐从 55.6 跃至 126",
-        "阶段优化先达 88 tok/s（1.58×），统一单图",
-        "直冲 126 tok/s（2.27×，纯声学主干口径）。",
+        "单图达到 88 tok/s，加局部编译达到 121，",
+        "加全模型编译达到 126 tok/s。",
         guideBarRow(2, "基线", 55.6 / 126, "55.6 tok/s", "b") +
-          guideBarRow(31, "阶段一", 88 / 126, "88.0 · 1.58×", "d") +
-          guideBarRow(60, "统一单图", 1.0, "126 · 2.27×", "a"),
+          guideBarRow(31, "仅单图", 88 / 126, "88.0 · 1.58×", "d") +
+          guideBarRow(60, "图+全编译", 1.0, "126 · 2.27×", "a"),
       ],
     ]);
   }
@@ -1348,11 +1345,11 @@
         [
           "三路线各有主场，取舍清晰",
           "原生抗附和 96%，Turn-Based 音质最高，",
-          "级联停声 0.17 s、依据 87.2% 且并发 ≥16。",
+          "级联单会话平均停声 0.17 s、依据分 87.2%。",
           guideNode(0, 12, 108, "抗附和 96%", "a") +
             guideNode(121, 12, 108, "UTMOS 4.47", "b") +
             guideNode(242, 12, 108, "停声 0.17 s", "d") +
-            guideNote(175, 72, "级联漏读仅 0.4% · 可插拔 Smart Turn v3"),
+            guideNote(175, 72, "另测容量 · 16 是级联配置的准入上限"),
         ],
       ]);
     }
@@ -1368,15 +1365,15 @@
             guideNote(175, 72, "单纯清空队列存在固有竞态窗口"),
         ],
         [
-          "response_id 穿透全链路定点作废",
+          "内部按回复编号过滤",
           "每个数据块绑定回复编号，取消成持久规则：",
           "路由丢弃旧编号，播放器只废旧缓冲不误杀。",
-          guideNode(0, 12, 102, "cancel(#1)", "d") +
+          guideNode(0, 12, 102, "取消 #1", "d") +
             arr("M 105 28 H 120") +
             guideNode(123, 12, 102, "丢弃 #1", "") +
             arr("M 228 28 H 243") +
             guideNode(246, 12, 104, "放行 #2 ✓", "a") +
-            guideNote(175, 72, "级联限速超前 ~1 s · 兼顾流畅与快停"),
+            guideNote(175, 72, "约 1 秒约束发出时间，未约束生成量"),
         ],
         [
           "drop-oldest 反馈边破有环死锁",
@@ -1387,7 +1384,7 @@
             guideNode(141, 12, 104, "drop-oldest", "a") +
             arr("M 248 28 H 265") +
             guideNode(268, 12, 82, "会话层", "b") +
-            guideNote(175, 72, "空缓冲静音不计入真实 played_time"),
+            guideNote(175, 72, "客户端截断事件用 audio_end_ms"),
         ],
       ]);
     }
@@ -1400,7 +1397,7 @@
           guideNote(350, 15, "已生成但未播 ✕", "ev-d", "end", 13) +
           box(0, 23, 148, 14, { fill: "var(--ev-a)", stroke: "none", rx: 2 }) +
           box(152, 23, 198, 14, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 2, sw: 1, dash: "4 2" }) +
-          guideNote(175, 72, "必须按 played_time 裁剪后再提交历史"),
+          guideNote(175, 72, "使用 audio_end_ms 映射播放进度"),
       ],
       [
         "Tier 1：ForcedAligner 词级对齐",
@@ -1456,7 +1453,7 @@
           id: "sglang",
           label: "③ SGLang-Omni 密度路线",
           render: (id, stacked) => renderOmniLandscape(id, "sglang", stacked),
-          takeaway: "<b>SGLang-Omni</b> 走极致单卡密度路线：靠 <b>SPG 拓扑、四层零拷贝与 MPS 权重共享</b>，在 H200 18 项单卡基准中吞吐全部第一。",
+          takeaway: "<b>SPG</b> 将阶段与部署解耦。单 H200 的 18 模型吞吐结果只适用于所选工作负载和匿名基线。MPS 与 IPC 分别控制并发和显存。",
         },
       ],
     },
@@ -1475,7 +1472,7 @@
           id: "spec-b",
           label: "② 标本 B：HunyuanImage-3.0 跨范式",
           render: (id, stacked) => renderCausalSpecimen(id, "spec-b", stacked),
-          takeaway: "跨范式请求用 <b>AR→DiT 分页 KV 直传</b>保留多模态语义，并用两阶段异步 D2H 泵隐藏大于 <b>1 MB</b> 图像的搬运延迟。",
+          takeaway: "<b>HunyuanImage</b> 的原生分页导入与旧式整包收发互斥。混分批处理、SP 和异步图像输出另列条件。",
         },
         {
           id: "chains",
@@ -1525,7 +1522,7 @@
           id: "orch",
           label: "② 事件驱动 Orchestrator (PR #8675)",
           render: (id, stacked) => renderVllmRuntime(id, "orch", stacked),
-          takeaway: "<b>PR #8675</b> 将 Orchestrator 升级为默认事件驱动：纯文本走捷径 <b>E2EL &lt; 1 s</b>，取消受 <code>asyncio.shield</code> 保护且单副本崩溃仅局部摘除。",
+          takeaway: "默认事件驱动。纯文本请求跳过语音阶段。局部摘除故障副本需要非共享权重，且仍有健康副本。",
         },
         {
           id: "engines",
@@ -1544,13 +1541,13 @@
           id: "pool",
           label: "① StagePool 无共享副本扩缩",
           render: (id, stacked) => renderVllmPoolKv(id, "pool", stacked),
-          takeaway: "<b>StagePool</b> 让各副本自闭集合通信世界：支持按瓶颈 <b>1:2</b> 弹性加减，单副本报 <code>EngineDeadError</code> 时精准摘除不拖垮健康副本。",
+          takeaway: "<b>StagePool</b> 管理独立副本。故障后能否局部摘除取决于剩余副本和权重依赖。",
         },
         {
           id: "ar2dit",
-          label: "② 跨范式 AR→DiT Paged KV 直传",
+          label: "② AR → DiT 三种交接方式",
           render: (id, stacked) => renderVllmPoolKv(id, "ar2dit", stacked),
-          takeaway: "跨范式 <b>AR→DiT Paged KV</b> 绕过连续内存拼接直落扩散分页块；Qwen3-TTS 任务中单卡融合吞吐在 <code>C=1–64</code> 横跨 <b>1.20×–2.61×</b>。",
+          takeaway: "先在模型部署文件确认载荷。<b>旧版收发与原生分页导入互斥</b>，GLM-Image 则消费视觉先验 ID。",
         },
         {
           id: "session",
@@ -1575,13 +1572,13 @@
           id: "async",
           label: "② Async Chunk + Async Output (2.8ms→41µs)",
           render: (id, stacked) => renderQwen3Omni6Stack(id, "async", stacked),
-          takeaway: "<b>Async Chunk + Async Output</b> 将 <code>c=64</code> 首包延迟从 <b>5884 压至 631 ms（−89.3%）</b>，步间气泡缩低 <b>68×</b> 至 <b>41 µs</b>，RTF 降至 <b>0.47</b>。",
+          takeaway: "Seed-TTS EN、C=64 从 Batch 到 Async Output 的首包 5884 → 631 ms。图 5 的 2.8 ms → 41 µs 是局部步间空隙。",
         },
         {
           id: "scale",
           label: "③ 选择性副本与瓶颈回迁 (c=64 5.4×)",
           render: (id, stacked) => renderQwen3Omni6Stack(id, "scale", stacked),
-          takeaway: "6 层叠加把 <code>c=64</code> 吞吐推至 <b>11.7 req/s（5.42×）</b>、长上下文提速 <b>2.89×</b>；但 <b>2500 tok</b> 长提示下瓶颈会回迁到单卡 Thinker（RTF <b>0.732</b>）。",
+          takeaway: "C=64 前五档累计 <b>5.42×</b>，仅扩副本是 11.7 / 11.3 ≈ 1.035×。L6 长上下文另测。Fixed-Len 下 RTF 反升仅提示需定位瓶颈。",
         },
       ],
     },
@@ -1606,7 +1603,7 @@
           id: "mixfusion",
           label: "③ MixFusion GCD 零填充切块",
           render: (id, stacked) => renderDiffusionMixFusion(id, "mixfusion", stacked),
-          takeaway: "3 图 <b>10,240 vs 12,288</b> 相对补零省去 <b>16.7%</b> 算力（避免 <b>+20.0%</b> 无效计算）；4 图 H200（<b>11 块</b>）单步降 <b>13.7%</b>，等待 <b>14.33→0.63 s</b>。",
+          takeaway: "三图示意省去 16.7% 的补齐位置。H200 四图单步降低 13.7%。14.33 → 0.63 秒来自独立 12 请求混分对照，PSNR 仅测像素一致性。",
         },
       ],
     },
@@ -1631,32 +1628,32 @@
           id: "ascend",
           label: "③ Ascend NPU 侧流 HCCL 非对称同步",
           render: (id, stacked) => renderSpCudaAscend(id, "ascend", stacked),
-          takeaway: "昇腾 <b>NPUOverlapUlysses</b> 必须恪守<b>去程 NPU Event、回程 Work.wait()</b> 非对称同步，配合 <b>[2,10,2]</b> 异构分块与 <b>&lt; 3 MiB</b> 跳过门槛。",
+          takeaway: "Ascend 侧流采用 NPU Event 和 Work.wait()。严格纯 Ulysses 中，均分检查单 peer 单块 3 MiB，显式 [2,10,2] 则检查每卡 14 个头。",
         },
       ],
     },
     "sglang-spg-4tier-comm": {
-      title: "图 10-1 · SGLang-Omni SPG 拓扑、4 层零拷贝与 Dual AR 单图",
+      title: "图 10-1 · SPG、普通消息与 KV 页、Dual AR 捕图",
       badge: "Ch 10",
       guided: true,
       tabs: [
         {
           id: "spg",
-          label: "① SPG 三层拓扑与 MPS+IPC 权重共享",
+          label: "① 同卡并发与共享白名单",
           render: (id, stacked) => renderSglangSpgComm(id, "spg", stacked),
-          takeaway: "<b>SPG + 同卡 MPS/IPC</b> 专治轻量模型 <b>27% GPU-busy</b> 发射瓶颈：只存一份权重并发 3 副本，H200 吞吐达 <b>1.60×</b>（Qwen3-TTS）/ <b>2.05×</b>（CosyVoice3）。",
+          takeaway: "H200 三副本吞吐对照中 Qwen3-TTS 流式 C=96 为 1.60×，CosyVoice3 非流式 C=48 对 C=16 为 2.05×。不能据此量化 IPC 的收益。",
         },
         {
           id: "comm",
-          label: "② 4 层放置感知零拷贝与 stranded_slots",
+          label: "② 普通消息与 KV 页",
           render: (id, stacked) => renderSglangSpgComm(id, "comm", stacked),
-          takeaway: "<b>CommRouter 4 层数据面</b>零开关按距离降级，靠 <b>stranded_slots</b> 杜绝 GPU 悬垂写，靠 <b>Control-before-wait</b> 消除信用池死锁。",
+          takeaway: "同机池化 IPC 可以绕过主机，仍有设备复制。<b>send_kv_pages</b> 只支持 CUDA IPC 与匹配的 TP，跨机和 SHM 路径会报错。",
         },
         {
           id: "pr153",
           label: "③ PR #153 Dual AR 统一单 CUDA Graph",
           render: (id, stacked) => renderSglangSpgComm(id, "pr153", stacked),
-          takeaway: "<b>PR #153</b> 以延迟捕获与固定缓冲将 Slow + Greedy + Fast 9 步合入单张 CUDA Graph，S2 Pro 声学主干吞吐从 <b>55.6</b> 跃至 <b>126 tok/s（2.27×）</b>。",
+          takeaway: "Fish S2 Pro 主干的 55.6、88、126 tok/s 分别对应纯 eager、单图、单图加全编译，不含声码器。",
         },
       ],
     },
@@ -1669,19 +1666,19 @@
           id: "arch",
           label: "① Graph→Session→SPG 统一三范式",
           render: (id, stacked) => renderSglangFullDuplex(id, "arch", stacked),
-          takeaway: "<b>Graph → Persistent Session → SPG</b> 用一套 <code>/v1/realtime</code> 统一三类交互：原生抗附和 <b>96%</b>，级联停声 <b>0.17 s</b> 且 H200 容量 <b>≥16</b>。",
+          takeaway: "官方 H200 评测中原生模型附和继续率 96%，27B 级联平均停声 0.17 s。容量另扫并发，16 是级联的配置上限。",
         },
         {
           id: "bargein",
           label: "② response_id 穿透打断与 drop-oldest",
           render: (id, stacked) => renderSglangFullDuplex(id, "bargein", stacked),
-          takeaway: "全链路 <b>response_id</b> 穿透取消彻底拦截在途旧包串音，<b>drop-oldest</b> 播放进度反馈边从拓扑结构上消灭闭环死锁。",
+          takeaway: "内部以回复编号过滤旧块。外部使用 <code>response.cancel</code> 和 <code>conversation.item.truncate</code>，分别携带 event_id，截断另带 item_id、content_index 和 audio_end_ms。",
         },
         {
           id: "commit",
           label: "③ 3 级播放感知历史截断 (ForcedAligner)",
           render: (id, stacked) => renderSglangFullDuplex(id, "commit", stacked),
-          takeaway: "<b>3 级播放感知提交（ForcedAligner → ASR 口语匹配 → 边界回退）</b>确保写进对话历史的永远是用户真实听到的前缀。",
+          takeaway: "级联历史优先强制对齐，随后按 ASR 匹配或句界回退，得到的是已播前缀估计。原生 KV 状态需另行处理。",
         },
       ],
     },
@@ -1747,6 +1744,20 @@
       canvas.classList.remove("is-switching");
       canvas.innerHTML = tab.render(id, stacked);
       takeaway.innerHTML = tab.takeaway;
+      const book = window.OMNI_BOOK_DATA;
+      const refs = document.createElement("div");
+      refs.className = "arch-citations";
+      for (const key of book.figureSources[activeTab]) {
+        const source = book.references[key];
+        const a = document.createElement("a");
+        a.href = source.url;
+        a.title = source.scope;
+        a.textContent = source.title + " ↗";
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        refs.appendChild(a);
+      }
+      takeaway.appendChild(refs);
       if (animate) {
         void canvas.offsetWidth;
         canvas.classList.add("is-switching");

@@ -2,24 +2,24 @@
 
 ## 1. 一条请求怎样穿过极简四层栈，而不被五种异构模型拖垮？
 
-**SGLang-Omni 把早期臃肿的 8–10 层调用栈削平为“总调度台（Coordinator）→ 邮局前台（Stage）→ 后屋专职计算员（Scheduler）→ 模型执行器（ModelRunner）”四层：前台只管异步 IO、后屋专心算力，换模型完全不改编排壳。** `[A][B]`
+**请求从 HTTP 走到模型前向，依次经过 Coordinator、Stage、Scheduler 和 ModelRunner。** 每一层的职责都对应一类要单独排查的等待。准入慢查 Coordinator，传输慢查 Stage 和通信引擎，排批慢查 Scheduler，算子慢查 ModelRunner。`[D]`
 
 在早期版本里，一条请求从 HTTP 走到 `torch.forward` 要穿越 `Stage → Worker → Executor → Engine` 等 8–10 层职责重叠的封装，既拖慢热路径又让接新模型极其痛苦；经 [Issue `#188`](https://github.com/sgl-project/sglang-omni/issues/188) 重构后，主干被彻底压平为极简四层（前端再包一层薄的 `HTTP API → Client`）`[A][B]`。
 
-**先用“邮局网点 + 三层信封”立住心智模型。** 把每个计算节点想成一家邮局网点 `[A][B][D]`：
-- **`Stage`（跑在 `asyncio` 事件循环）是分拣前台**：只管签收快递（ZMQ/Relay）、等齐多路包裹（Fan-in）、把标准工单推进 `inbox` 窗口、再从 `outbox` 窗口每轮最多拎走 `64` 件贴单发走。它源码里**绝不写一行 `if isinstance(scheduler, ...)`**；
-- **`Scheduler`（跑在专属守护线程 `scheduler-<name>`）是锁在独立后屋里的专职会计**：无论是大模型自回归、无状态编码器、持久语音会话、交替画图审图还是流式声码器，都在后屋安心执行阻塞式 GPU 计算，绝不会卡死前台的异步收发与取消广播；
-- **三层信封各司其职**：`OmniRequest` 是用户提交的全局业务订单，`StagePayload` 是跨 Stage 传递的中转包裹，`IncomingMessage` / `OutgoingMessage` 则是前台递进后屋的内部工单 `[A][D]`。
+**用一次流式回复区分三类对象。**
+- `OmniRequest` 记录用户输入、参数与副本绑定。
+- `StagePayload` 携带阶段之间传递的数据。
+- `IncomingMessage` 和 `OutgoingMessage` 在阶段内连接事件循环与 Scheduler 线程，按请求标识与消息类型分发任务。
 
 **两个最容易踩中的概念误区**：
-- **别把 `create_app()` 当成“一键启动管线”**：它只构造 FastAPI 路由对象；真正编译拓扑、拉起全部子进程并托管生命周期的是 `launch_server()` `[B]`。
-- **别把 SGLang-Omni 的逻辑 `Process` 当成故障隔离边界**：进程内任一 Stage 崩掉，父进程每 `5 s` 巡检到子进程死亡就会立刻触发 `fail_runtime()` 关停整条管线——高可用必须靠外层多 Pod 冗余与健康摘除实现 `[A][B]`。
+- **别把 [create_app](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/serve/openai_api.py#L230-L269) 当成“一键启动管线”**：它只构造 FastAPI 路由对象；真正编译拓扑、拉起全部子进程并托管生命周期的是 [launch_server](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/serve/launcher.py#L1095-L1135) `[B]`。
+- **进程分组与故障隔离**。父进程检查子进程和 MPS 服务的健康状态，每轮等待 5 秒。发现子进程失败会调用 `fail_runtime()` 停整条管线。若业务要求故障切换，需要额外独立实例及路由策略。[监控实现](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/mp_runner.py#L1081-L1121) `[A][D]`
 
 <details class="ch02-note">
 <summary>本章导读定位、系统坐标、证据分级与 60 秒源码骨架速查卡</summary>
 
 - **全栈坐标与上下游**：`L3 · SGLang-Omni SPG/通信/全双工` · 上游 [08 SPG 拓扑理论与部署决策第一性原理](./08_SPG拓扑理论与部署决策第一性原理.md) → **本章** → 下游 [10 四层放置感知通信平面与 Dual-AR CUDA Graph](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) · [11 Full-Duplex 全双工交互式运行时](./11_Full-Duplex全双工交互式运行时.md) · [12 vLLM-Omni 与 SGLang-Omni 十维架构对决与口径审计](./12_vLLM-Omni与SGLang-Omni十维架构对决与口径审计.md)。
-- **核心因果主链**：SPG 五元组静态预编译 → `MultiProcessPipelineRunner` 波次拉起进程与端点 → `Stage` 纯异步 IO 壳隔离控制面/Relay IO 与后台 Scheduler 线程 → 既支撑 5 类异构 Scheduler 零侵入接入，又保证并发 IO 下严格 FIFO 与不坏音流的整流背压。
+- **核心因果主链**：父进程解析拓扑 → 按依赖启动进程 → Stage 组织收发和调度器线程 → 按请求与上游来源保序，慢消费者超限时按流处理。
 - **反事实警示（违背契约后果）**：若在 TP Stage 收到 `AbortMessage` 时中途跳过已扇出的 `TPWorkMessage`，各 TP Rank 将立即陷入 NCCL 集体通信死锁；若 Coordinator 在流式背压超 `1 GiB` 时按单块丢弃而非整条驱逐最久空闲流，下游声码器将直接输出损坏爆音；若停机时先停 `weight_share` Leader 再停 Follower，Follower 的 CUDA IPC 别名显存将触发存活告警异常中止 `[A][B]`。
 - **证据分级约定**：`[A]` 官方源码/配置直证 · `[B]` 官方论文/技术报告/博客/文档 · `[C]` 第三方/社区基准对照 · `[D]` 基于一手参数的工程推导/分析估算 · `[U]` 未公开/演进中/404 标注。
 
@@ -28,9 +28,9 @@
 | **HTTP API & Client** | `serve/openai_api.py`, `serve/launcher.py`, `client/client.py` | `create_app()` 只建 FastAPI 壳，`launch_server()` 管全生命周期；`Client` 统一构建 `OmniRequest`、聚合 chat/SSE 与流式 `audio/pcm`。 | `[A][B]` |
 | **Coordinator** | `pipeline/coordinator.py` (`Coordinator` 继承 `SessionGraphRunner`) | 校验 `max_in_flight`、固化 `replica_bindings`、递增单调 `generation`、多终止 Stage 合并、1 GiB 流积压**整条驱逐**最久空闲流、全局 Abort 广播。 | `[A][B]` |
 | **Stage (纯 IO 壳)** | `pipeline/stage/runtime.py` (`Stage`) | 运行在 asyncio 循环，对 Scheduler 类型完全透明，仅经 `inbox`/`outbox`（每轮最多抽 `64` 条）通信；支持单实例 `http_routes` Unix Socket ASGI 透传。 | `[A][B]` |
-| **5 类 Scheduler** | `scheduling/`（专属守护线程 `scheduler-<name>`） | `OmniScheduler`（AR + DFlash/EAGLE3）、`SimpleScheduler`（非 AR）、`SessionScheduler`（单游标 / 聚批）、`UMMController`（循环多 phase）、`Code2WavScheduler`（流式声码器）。 | `[A][B]` |
+| **5 类代表性 Scheduler** | `scheduling/`（专属守护线程 `scheduler-<name>`） | `OmniScheduler`（AR + DFlash/EAGLE3）、`SimpleScheduler`（非 AR）、`SessionScheduler`（单游标 / 聚批）、`UMMController`（循环多 phase）、`Code2WavScheduler`（流式声码器）。 | `[A][B]` |
 | **Fan-in 与保序** | `stage/input.py` (`AggregatedInput`), `stage/runtime.py` | 静态超集 `wait_for` + 动态非空子集 `wait_for_fn`；以 `(request_id, from_stage)` 维护 `receive_lane_tails` Future 链，允许并发 Relay 读但交付严格 FIFO。 | `[A][B]` |
-| **进程与波次** | `pipeline/mp_runner.py`, `pipeline/stage_workers.py` | 父进程预编译后 `spawn`（子进程不重编译）；`spawn_waves()` 先 KV 引擎→同卡辅助→`weight_share` Follower，停机逆序；无单进程容错（5s 巡检任亡即全停）。 | `[A][B]` |
+| **进程与波次** | `pipeline/mp_runner.py`, `pipeline/stage_workers.py` | 父进程预编译后 `spawn`（子进程不重编译）；`spawn_waves()` 先 KV 引擎→同卡辅助→`weight_share` Follower，共享组停机先停 Follower；无单进程容错（5s 巡检任亡即全停）。 | `[A][B]` |
 
 </details>
 
@@ -54,11 +54,11 @@ flowchart TB
 
     subgraph REQ["2 · 运行期（请求七级调用链）"]
         direction TB
-        API["HTTP API (openai_api.py)\n/v1/chat, /v1/audio/speech"] --> CLT["Client (client.py)\nbuild_omni_request()"]
+        API["HTTP API (openai_api.py)\n/v1/chat/completions, /v1/audio/speech"] --> CLT["Client (client.py)\nbuild_omni_request()"]
         CLT --> CRD["Coordinator (coordinator.py)\n准入 / replica_bindings / generation"]
         CRD -->|"ZMQ PUSH SubmitMessage"| STG["Stage 纯 asyncio IO 壳 (stage/runtime.py)\nInputHandler + StreamQueue"]
         STG -->|"scheduler.inbox"| SCH["Scheduler 专用线程\nOmni / Simple / Session / UMM / Code2Wav"]
-        SCH --> MR["ModelRunner\nThinker / FeedbackAR → model.forward()"]
+        SCH --> MR["ModelRunner\nThinker / Talker → model.forward()"]
         MR -->|"scheduler.outbox (batch ≤ 64)"| STG
         STG -->|"Complete / StreamMessage"| CRD
     end
@@ -84,7 +84,7 @@ flowchart TB
 **1. 四组核心协议对象** `[A][B]`：
 - **`RequestState` & `RequestInfo`（Coordinator 状态机）**：5 态 `PENDING → RUNNING → COMPLETED | FAILED | ABORTED`；`RequestInfo` 追踪 `request_id`、`state`、`current_stage`、`terminal_stages: set[str] | None`、`counts_toward_admission: bool`（**session close 与 persistent read 旁路准入计数**，防满载无法关会话）、`result` 与 `error`。
 - **`OmniRequest`、`StagePayload` & `RoutedPayloads`**：`OmniRequest(inputs, params, metadata, replica_bindings)` 承载业务请求与粘性副本绑定；`StagePayload(request_id, request, data)` 承载跨 Stage 载荷（初始包装 `data={"raw_inputs": request.inputs}`）；源码 `proto/request.py` 中 `prefetched_chunks: list[StreamItem]` 与 `prefetched_stream_done: bool` 刻意排除在 `to_dict()` 之外不入线协议；多目标差异载荷返回 `RoutedPayloads(payloads, keep_request_state=False)`（`keep_request_state=True` 支撑 `UMMController` 循环保留状态）；前置编码 Stage 须释放原始大媒体引用禁止沿跳携带。
-- **`IncomingMessage` & `OutgoingMessage`（Stage ↔ Scheduler 边界）**：`IncomingMessage(request_id, type: Literal["new_request", "stream_chunk", "stream_done"], data, generation)`；`OutgoingMessage(request_id, type: Literal["result", "stream", "error"], data, target, metadata)`，最新 `main` 源码额外扩展 `admitted`、`kv_transfer` 与 `wakeup` 三类内部控制消息。
+- **Stage ↔ Scheduler 消息**。[固定版本的消息定义](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/scheduling/message.py#L10-L37)中，入站类型包括 `new_request`、`stream_chunk`、`stream_done`、`abort`、`admin`、`stop`、`wakeup`，消息带 `generation`。出站类型有 `result`、`stream`、`error`、`kv_transfer`、`admitted` 和 `wakeup`，可带 `on_sent`。
 
 **2. 框架层 vs. 模型层目录边界（模型特异代码唯一落脚 `models/<model>/`）** `[B]`：
 
@@ -92,14 +92,14 @@ flowchart TB
 sglang_omni/
 |-- pipeline/       # Coordinator、Stage、mp_runner、stage_workers、runtime_config、control_plane、local_dispatch
 |-- scheduling/     # 5 类 Scheduler 事件循环与 inbox/outbox 契约
-|-- model_runner/   # ThinkerModelRunner、FeedbackARModelRunner 共享抽象
+|-- model_runner/   # 公共 Runner 基类与 ThinkerModelRunner
 |-- speculative/    # 在 AR Stage 运行 SGLang draft worker 的适配器与 draft_registry
 |-- config/         # PipelineConfig、StageConfig、合并校验与拓扑规划
 |-- comm/           # DataRef、CommRouter、CommEngine、stage_io（详见第 10 章）
 |-- relay/          # 数据面传输后端（cuda_ipc, shm, mooncake, nixl, nccl）
 |-- serve/ & client/# OpenAI 兼容 HTTP 适配与内部 Client
 |-- proto/          # Request、Payload 与控制面消息定义
-`-- models/<model>/ # 模型特异代码唯一允许落脚点（标准 7 项结构）：
+`-- models/<model>/ # 模型特异代码示例（各模型文件树可能不同）：
                     #   config.py | stages.py | routing.py | request_builders.py
                     #   payload_types.py | callbacks.py | components/
 ```
@@ -145,21 +145,21 @@ class Stage:
 
 ## 4. 五类透明可插拔 Scheduler 与两类 `ModelRunner`
 
-因为 `Stage` 只认 `inbox` / `outbox`，SGLang-Omni 用 5 类专职 Scheduler 覆盖了全模态全部计算范式 `[A][B]`：
+下表挑出 **5 类代表性调度器**，共同遵循[消息接口](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/scheduling/message.py#L40-L76)。声码器和多轮控制器的实现在具体模型或管线目录下。`[A]`
 
 | Scheduler 家族 | 典型适用 Stage | 核心调度循环与状态管理机制 | 关键工程约束与故障边界 |
 | :--- | :--- | :--- | :--- |
 | **`OmniScheduler`** | Thinker、Talker、TTS Slow AR 等自回归阶段 | 组合复用上游 SGLang Scheduler 的 continuous batching、Paged KV、prefill/decode 调度与 Radix/Tree Cache，而将 Omni 传输与流式簿记留在外部。 | **显式禁用上游 `event_loop_overlap`**（直接抛异常，因上游 overlap 无法感知 Omni chunk 边界）；携带 speculative worker 时改用 `event_loop_spec_overlap` `[B]`。 |
 | **`SimpleScheduler`** | Preprocessing、AuT/SigLIP2 编码器、聚合、文本 Decode | 无 KV Cache 与复杂批调度；极简循环 `inbox.get() -> compute / batch_compute -> outbox.put(result or error)`，支持可选本地聚批。 | 单请求计算异常直接包装为 `OutgoingMessage(type="error")` 触发 Coordinator Fail-fast `[B]`。 |
 | **`SessionScheduler`** | 持久会话状态阶段（全双工 / 交互式音频单元） | 每个请求对应 `open`、`append` 或 `close`；每 Session 维护**单一游标**保证按到达顺序串行推进。支持 `SessionHooks`（多并发 worker 分治不同 Session）与 `BatchedSessionHooks`（`append_batch` 聚批就绪 Session 最早 unit，空闲最多等 `gather_window_ms`，`0` 表示不等）。 | 超出 `max_state_bytes_per_session` **仅终止该单个 Session**；`append_batch` 抛异常仅终止该批内 Session，批外 Session 正常存活 `[B]`。 |
-| **`UMMController`** | 交替多阶段理解-生成-检视（Unified Multimodal）入口 `orchestrator` | 在主 Stage 图上循环调度普通 phase Stage：`orchestrator -> reasoner -> orchestrator -> generator -> ... -> output`。通过 `UMMAdapter` 四回调驱动，支持并行派发多 phase 且乱序返回按模型序暂存再发。 | 静态校验拓扑与 5 项正数硬边界；支持 **`UMMContext.shed()`（HTTP 503）** vs **超时 `expired`（HTTP 500）** `[B]`。 |
-| **`Code2WavScheduler`** | Causal ConvNet 流式声码器（Code2Wav / EVA-GAN） | 三消息状态机：`new_request` 初始化每请求音频滑窗状态 $\to$ `stream_chunk` 增量解码离散音频 code 块 $\to$ `stream_done` 刷出尾部缓冲并发送最终结果。 | 需与上游 `StreamQueue` 配合保持 chunk 严格有序，绝不允许中途丢块 `[B]`。 |
+| **`UMMController`** | 交替多阶段理解-生成-检视（Unified Multimodal）入口 `orchestrator` | 在主 Stage 图上循环调度普通 phase Stage：`orchestrator → reasoner → orchestrator → generation → … → output`。通过 `UMMAdapter` 四回调驱动，支持并行派发多 phase 且乱序返回按模型序暂存再发。 | 静态校验拓扑与 5 项正数硬边界；支持 **`UMMContext.shed()`（HTTP 503）** vs **超时 `expired`（HTTP 500）** `[B]`。 |
+| **[Code2WavScheduler](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/components/code2wav_scheduler.py#L231-L249)** | Qwen3-Omni 的流式声码器。Fish 使用[S2ProVocoderScheduler](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/fishaudio_s2_pro/streaming_vocoder.py#L40-L56) | 三消息状态机：`new_request` 初始化每请求音频滑窗状态 $\to$ `stream_chunk` 增量解码离散音频 code 块 $\to$ `stream_done` 刷出尾部缓冲并发送最终结果。 | 需与上游 `StreamQueue` 配合保持 chunk 严格有序，绝不允许中途丢块 `[B]`。 |
 
 ### 4.1 为什么投机解码遇到历史截断，必须锁死 `NHD` + `page_size = 1`？
 
-在持续对话里，`OmniScheduler` 可通过 **`ARSessionAdapter`** 配对同步 **DFlash** 或 **EAGLE3** 投机解码。这里 **`NHD`** 指 `[Num_tokens, Heads, Head_dim]` 内存布局——每个 token 自身的 K/V 在显存里是一整行独立切片 `[B][D]`。
+在[已启用同步投机解码的会话实现](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/docs/developer_reference/pipeline.md?plain=1#L101-L116)里，`OmniScheduler` 可通过 **`ARSessionAdapter`** 配对同步 **DFlash** 或 **EAGLE3** 投机解码。这里 **`NHD`** 指 `[Num_tokens, Heads, Head_dim]` 内存布局——每个 token 自身的 K/V 在显存里是一整行独立切片 `[B][D]`。
 
-试想全双工会话被打断，系统要把算到第 `137` token 的 KV 历史截断回用户听到的第 `113` token：如果 KV 池用多 token 大页（如 `page_size = 16`），第 `113` token 落在物理页正中间，截断要么浪费半页死 token，要么在 Target 与 Draft 两个池子里同时劈页搬移；而锁死 **`NHD` + `page_size = 1`** 并共享同一张 **`request-to-token`** 映射表后，每个 token 独占 `1` 个原子槽位，做 `history cut` 只需按单 token 粒度原地重定位并一次性释放尾部共享槽（TP > 1 时各 rank 对称编辑）`[B][D]`！
+例如，将第 137 token 的历史回退到 113。单 token 页使目标与草稿缓存可以按同一映射移动、重新定位并释放尾部槽位。TP 大于 1 时各 rank 对自己的分片同步执行。多 token 页仍有其他可能的截断算法，但当前这条路径不支持。`[B][D]`
 
 > **EAGLE3 边界接受率微妙语义 `[B]`**：EAGLE3 draft 在位置 $i$ 缓存的 KV 同时编码了其**后继 token**。正常连续对话无缝衔接；一旦发生 **rewind / history cut**，边界前位留存的仍是**旧分支的后继 token 信息**，不会出错，但会导致该边界处草稿接受率短暂下降。
 
@@ -176,7 +176,7 @@ class Stage:
 
 ### 4.2 3 步看懂 `UMMController`：怎样把“思考→画图→审图→返工”塞进有界循环？
 
-对于交替式多模态工作流，`UMMController` 把复杂循环收进入口 `orchestrator` Stage，下游 `reasoner`/`generator` 只需作为普通无状态 phase Stage 原样返回结果 `[B]`。假设用户请求“画一只赛博朋克猫并在霓虹灯牌上写准 `OMNI`” `[B][D]`：
+以[Cosmos3 的 UMM 配置](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/cosmos3/umm_config.py#L40-L98)为例。控制器保存会话状态，`reasoner` 和 `generation` 都有指回编排阶段的边。因此要按每次派发的事件顺序分析，不能假设部署图是 DAG。该配置的 `max_dispatches=17`、`max_outputs=17` 共同约束执行。下例仅示意如何分解“生成图片并核对招牌文字”任务。`[A][D]`
 
 1. **Step 1（规划派发 · `start`）**：`UMMAdapter.start()` 返回 `UMMStep(dispatches={"reasoner": plan_payload})`（凭 `RoutedPayloads(..., keep_request_state=True)` 保留本 Stage 状态），`reasoner` 产出生图提示词回传 `orchestrator`；
 2. **Step 2（并发生成 + 审图返工 · `advance`）**：`advance()` 单步可并行派发多路不同 phase（约束同一请求每 phase 至多 1 个在途任务）；即便乱序返回，控制器仍按模型指定顺序暂存；视觉审图若发现灯牌拼错，`advance()` 立即再派一轮 `generator` 二次修图；
@@ -190,21 +190,22 @@ class Stage:
 
 </details>
 
-### 4.3 `ModelRunner` 层：`ThinkerModelRunner` vs `FeedbackARModelRunner`
+### 4.3 同一反馈模式为何有不同的 ModelRunner 实现？
 
-在 AR Stage 内部，公共基类统一封装 `ForwardBatch -> before/custom hooks -> model forward -> post hook -> output` 骨架 `[B]`：
-- **`ThinkerModelRunner`**：面向 Qwen-Omni Thinker 多模态主干，将上游编码器产出的图像、视频、音频嵌入与 deepstack 输入注入 `ForwardBatch` `[B]`；
-- **`FeedbackARModelRunner` & `FeedbackStrategy`**：专供**单个 ModelRunner 内自包含反馈环**（如融合后的 `talker_ar`、Fish Audio S2 Pro Dual AR，排除跨 Stage Relay 反馈），将不同模型差异彻底压缩进 3 个策略方法：`write_buffers()`、`extract_output()`、`prefill_forward()` `[B]`。
+调度器将一批请求交给 Runner。多模态理解要把视觉与音频嵌入注入前向，音频生成还要把本步生成的码本反馈给下一步。`[B]`
+- [Qwen3OmniThinkerModelRunner](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/thinker_model_runner.py#L43-L67) 继承 `ThinkerModelRunner`，为多模态输入准备前向数据。`[A]`
+- [QwenTalkerModelRunner](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/qwen3_omni/talker_model_runner.py#L98-L193) 在解码前准备反馈，在解码后发出码本。Fish 使用独立的 [FishS2ProModelRunner](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/models/fishaudio_s2_pro/model_runner.py#L105-L170)。`[A]`
+- [设计文档](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/docs/developer_reference/pipeline.md?plain=1#L218-L241)用 `FeedbackARModelRunner` 和 `FeedbackStrategy` 抽象上述共性。三个示意钩子适合解释单阶段内的反馈。按类名跟踪固定快照时，应从上面两个模型各自的实现进入。跨 Stage 反馈另受通信与排队约束。`[B]`
 
 ---
 
-## 5. 并发 IO 不乱序、慢消费者不坏音：Fan-in、Future 链与 `1 GiB` 整流驱逐
+## 5. 请求怎样保序，怎样处理慢消费者？
 
 ### 5.1 为什么小块快、大块慢，音频却不会错位乱序？（`receive_lane_tails`）
 
 假设上游连发同一请求的 Chunk 1（大块，走 Pooled IPC / SHM 读得慢）和 Chunk 2（小块，几微秒读完）。如果接收端每来一条消息就盲目并发读完直接入队，Chunk 2 会反超 Chunk 1 把语音撕碎。
 
-`Stage.schedule_receive_task()` 以 `(request_id, from_stage)` 为 lane key 维护 **`receive_lane_tails` Future 链**：耗时 Relay 拷贝可以全速并发，但交付给 `InputHandler` 或 `StreamQueue` 前必须 `await wait_for_receive_predecessor(F1)`，同时拿到了高并发拉取与严格 FIFO `[A]`：
+[Stage.schedule_receive_task](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/stage/runtime.py#L659-L721) 按 `(request_id, from_stage)` 将任务挂到 `receive_lane_tails` 链。Relay 读取可以并发，[交付前等待前驱](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/stage/runtime.py#L850-L886)保证同一条链内有序，不要求不同请求之间同步。`[A]`
 
 ```mermaid
 sequenceDiagram
@@ -230,7 +231,15 @@ sequenceDiagram
 
 ### 5.2 为什么遇到慢客户端，Coordinator 宁可整条失败也绝不丢单块？
 
-Coordinator 仅用单协程 `run_completion_loop()` 分发全服事件，单个请求的 `stream_queue` 必须无界以防慢客户端卡死全服 `[A]`。为防止慢读客户端把宿主机内存撑爆，全局受 `PipelineConfig.stream_delivery.max_total_backlog_bytes`（默认 **`1 GiB`**，可设 `none` 关闭）封顶 `[B]`。一旦越界，`Coordinator.queue_stream_message()` 按 `reader_idle_since_s` 揪出**读端空闲最久的那条流**，**整条标为 `QueueFullError`（HTTP 503）并清空其队列**——正如源码注释所写：`fail whole streams; dropping chunks corrupts the audio`（丢弃单个音频块只会产出爆音破音，宁可干脆停掉最慢的一条保全局健康）`[A]`。
+Coordinator 的多个流共享一份[积压预算](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/config/schema.py#L652-L662)，默认 **1 GiB**，配置 `null` 可关闭。超过预算时，[queue_stream_message](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/coordinator.py#L1608-L1670)按读端空闲时间，依次清空最久未读的非空流，直到降至预算内。受影响的请求收到 `QueueFullError`。这样避免在同一段音频中间悄悄丢块。`[A]`
+
+**客户端要先判断失败发生在哪一步。** 对 `/v1/audio/speech` 的 SSE 客户端，HTTP 状态只覆盖响应开始这一刻。[首包前与部分输出的测试](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/tests/unit_test/serve/test_openai_api.py#L2436-L2495)、[断言](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/tests/unit_test/serve/test_openai_api.py#L2569-L2588)和[流内错误处理](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/serve/speech_streaming.py#L223-L253)给出下列区别。`[A]`
+
+| 故障时刻 | 服务端表现 | 客户端可采取的措施 `[D]` |
+| :--- | :--- | :--- |
+| 响应头尚未发送 | 队列过载可返回 HTTP 503 和 JSON 错误 | 核对请求是否可重试、剩余超时与重复提交风险，再决定是否退避 |
+| SSE 已建立，尚无音频 | 已发送的状态码不能改变。接收 `error` 或 `speech.audio.error` 事件 | 按流内事件结束请求，记录错误码，不能只检查 HTTP 200 |
+| 已收到部分音频 | 同一条流中的错误带 `partial_audio=true`、`action="discard"` | 标记结果不完整，丢弃未播缓存，已播进度交给上层处理，防止自动重播 |
 
 <details class="ch02-note">
 <summary>核对 <code>AggregatedInput</code> 动态 Fan-in、多终止合并与发送端批冲刷契约</summary>
@@ -243,17 +252,17 @@ Coordinator 仅用单协程 `run_completion_loop()` 分发全服事件，单个�
 
 ---
 
-## 6. 为什么多进程不能一股脑同时启动？——三波启停与取消一致性
+## 6. 进程如何分批启动、停止和取消请求？
 
 无论单进程还是多卡跨进程，底层均由 **`MultiProcessPipelineRunner`** 统一编排 `[A][B]`：父进程在 `prepare_pipeline_runtime()` 一次性完成 SPG 编译、Unix Socket `sun_path` 长度检查（默认预算 `100` 字符）与端点分配后 `spawn` 子进程（子进程永不重编）；TP Stage 每 rank 占一进程，由 `NcclPortAllocator` 分配独立 NCCL 端口，**仅 Rank 0（`leader`, `owns_external_io=True`）连接外部 ZMQ 并向 Follower 扇出 `TPWorkMessage` 与 Abort** `[A][B]`。
 
-**为什么启动必须分三波？** 因为同卡辅助 Stage 若抢先占显存，会干扰主力 LLM 引擎动态探测空闲显存来定 KV 容量；而 `weight_share` Follower 必须等 Leader 导出 CUDA IPC 句柄之后才能别名挂载 `[A][B]`：
+[spawn_waves 与 shutdown_waves](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/mp_runner.py#L1014-L1079)按依赖决定启动波次。需要探测空闲显存的引擎先启动，同卡其他组后启动。若启用了[通过校验的权重共享组](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/weight_share.py#L233-L266)，Follower 最后启动。下图给出三类都存在的例子，空波次会被省略。停机时只要求 Follower 先退出。`[A]`
 
 ```mermaid
 flowchart LR
     W1["Wave 1: 主力引擎组\n(依赖空闲显存探测 KV 容量\n及无卡冲突的其他组)"] -->|"ready_event 全部置位"| W2["Wave 2: 同卡共置组\n(与 Wave 1 共享同一张 GPU 的\n辅助 Stage / Vocoder 进程组)"]
     W2 -->|"ready_event 全部置位"| W3["Wave 3: Weight-Share Followers\n(依赖 Leader CUDA IPC 权重句柄\n别名挂载不可变参数)"]
-    W3 -.->|"停机时严格逆序 shutdown_waves()"| SD["先停全部 Follower 波次\n→ 最后停 Leader 波次"]
+    W3 -.->|"共享组停机"| SD["先停 Follower，再停 Leader 与其他组"]
 ```
 
 等待波次就绪（`wait_wave_ready()`）期间，父进程每秒核查存活并监控共享 **`startup_progress` 计数器**（每次 `torch.compile` 或等 `gpu_startup_lock` 递增），防重型冷编译被误判假死；停机（`shutdown_waves()`）严格**先关全部 Follower，最后关 Leader** `[A]`；运行期 `monitor_children()` 每 **`5 s`** 巡检子进程、`failure_event` 与 MPS 健康，任一进程异常即 `fail_runtime()` 全管线停机 `[A][B]`。
@@ -267,26 +276,26 @@ flowchart LR
 | **代数防串扰（Generation）** | Coordinator 每次准入递增单调 `next_request_generation`，随控制消息全链路透传。 | `Stage` 经 `is_stale_request_generation()` 与 `is_retired_stream_request()` 丢弃复用 `request_id` 时的过期迟到包（并释放/回执 Relay 槽）`[A]`。 |
 | **单请求错误（Fail-fast）** | Scheduler 推 `error` 或 Relay 读失败 $\to$ `send_failure()` 发 `CompleteMessage(success=False)`。 | Coordinator 立即置 `FAILED` 并广播 `AbortMessage` 释放其余分支（广播失败则暂留 ID/名额）。TP Follower 出错因无外部 IO 权限直接抛 `RuntimeError` 触发进程级失败 `[A]`。 |
 | **Scheduler 线程崩溃** | 守护线程未捕获异常 $\to$ `failure_event` $\to$ `Stage.handle_scheduler_crash()`。 | 对全部 `active_requests` 发失败 `CompleteMessage` 并 `comm.cleanup()`，触发父进程全管线停机 `[A]`。 |
-| **过载 / 卸荷 / 超时码** | `max_in_flight` 满 / 流超 `1 GiB` / `http_routes` 停服 / `UMMContext.shed()` vs `timeout_s`。 | 前四者映射 **`HTTP 503`**（可安全退避重试）；UMM 硬超时映射 **`HTTP 500`**（`expired`）`[A][B]`。 |
+| **过载 / 卸荷 / 超时** | 检查准入、全局流积压、透传服务、`UMMContext.shed()` 与 `timeout_s`。 | 响应前过载或卸荷可映射 HTTP 503，UMM 超时 `expired` 可为 500。已开始发送的语音 SSE 见 §5.2，须处理流内错误。`[A][B]` |
 
 </details>
 
 ---
 
-## 7. 避坑指南：官方文档 vs. 上游 `main` 分支三处已核验漂移
+## 7. 设计文档与固定快照的三处差别
 
-在深度阅读 `sgl-project/sglang-omni` 源码时，由于开发迭代极快，官方静态 HTML 文档（`pipeline.html`、`communication.html`）与最新 `main` 分支之间已经出现三处实质性演进。本章将其显式列出，帮助一线开发者在排查协议抓包或二次开发时准确对齐版本 `[A][B]`：
+对读[管线文档](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/docs/developer_reference/pipeline.md?plain=1#L85-L110)和[通信文档](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/docs/developer_reference/communication.md?plain=1#L65-L106)时，要把简化接口和运行时线协议区分开。下表以 `a75eaf948` 为准。`[A][B]`
 
-| 演进点 | 官方 HTML 文档描述 `[B]` | 上游 `main` 源码最新实现 `[A]` | 工程动因与兼容性说明 |
+| 演进点 | 官方 HTML 文档描述 `[B]` | 固定提交的实现 `[A]` | 工程动因与兼容性说明 |
 | :--- | :--- | :--- | :--- |
-| **1. `DataRef.header` 编码格式** | `communication.html` 称去除张量后的 `StagePayload` 序列化 `header` 使用 **base64 编码字符串**传递。 | `sglang_omni/comm/data_ref.py` 已改为直接存放 **原生二进制 `bytes`**，通过 MessagePack `use_bin_type=True` 直传。 | 消除 33% 的 base64 体积膨胀与编解码 CPU 开销；源码同时保留了对旧发送端 base64 `str` 的向下兼容解码路径。 |
-| **2. 小 CPU 流块（`<= 16 KiB`）内联形态** | `communication.html` 称小 CPU 流块作为内联信封随单条 `DataReadyMessage` 发送。 | `sglang_omni/pipeline/stage/runtime.py` 进一步将其演进为跨请求按目标聚包的列式 **`StreamChunkBatchMessage`**（`BATCHED_STREAM_CHUNK_BYTES_LIMIT = 16 * 1024`）。 | 在单次 `drain_outbox`（至多 64 条）内将多个小块合并为 1 次 ZMQ `send`，显著压低高并发语音推流下的系统调用频次。 |
-| **3. `OutgoingMessage.type` 消息枚举** | `pipeline.html` 仅展示 `result`、`stream`、`error` 三种核心业务类型。 | `stage/runtime.py` 源码已扩展 **`admitted`**（异步准入登记）、**`kv_transfer`**（配合 `CudaIpcRelay` 分页 KV 直传）与 **`wakeup`**（唤醒 outbox 排空）三类内部控制类型。 | 支撑 EPD 分离分页 KV 传输与异步调度器解耦唤醒，对外仍完全维持纯 IO 壳抽象。 |
+| **1. `DataRef.header` 编码格式** | `communication.html` 称去除张量后的 `StagePayload` 序列化 `header` 使用 **base64 编码字符串**传递。 | [data_ref.py](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/comm/data_ref.py#L186-L201) 已改为直接存放 **原生二进制 `bytes`**，通过 MessagePack `use_bin_type=True` 直传。 | 消除 33% 的 base64 体积膨胀与编解码 CPU 开销；源码同时保留了对旧发送端 base64 `str` 的向下兼容解码路径。 |
+| **2. 小 CPU 流块（`<= 16 KiB`）内联形态** | `communication.html` 称小 CPU 流块作为内联信封随单条 `DataReadyMessage` 发送。 | [stage/runtime.py](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/stage/runtime.py#L3093-L3112) 进一步将其演进为跨请求按目标聚包的列式 **`StreamChunkBatchMessage`**（`BATCHED_STREAM_CHUNK_BYTES_LIMIT = 16 * 1024`）。 | 在单次 `drain_outbox`（至多 64 条）内将多个小块合并为 1 次 ZMQ `send`，显著压低高并发语音推流下的系统调用频次。 |
+| **3. `OutgoingMessage.type` 消息枚举** | `pipeline.html` 仅展示 `result`、`stream`、`error` 三种核心业务类型。 | [stage/runtime.py](https://github.com/sgl-project/sglang-omni/blob/a75eaf948027a14a34fbf9a7766bf1a8d9d06a48/sglang_omni/pipeline/stage/runtime.py#L2251-L2332) 源码已扩展 **`admitted`**（异步准入登记）、**`kv_transfer`**（配合 `CudaIpcRelay` 分页 KV 直传）与 **`wakeup`**（唤醒 outbox 排空）三类内部控制类型。 | 支撑 EPD 分离分页 KV 传输与异步调度器解耦唤醒，对外仍完全维持纯 IO 壳抽象。 |
 
 ---
 
 ## 8. 本章小结与下章导读
 
-纵观本章源码剖析，SGLang-Omni 的 Pipeline 内部机制展现出一种高度克制的工程美学：`Coordinator` 不关心 Stage 内部计算，`Stage` 不关心 Scheduler 是自回归、会话还是循环编排，`MultiProcessPipelineRunner` 将全部拓扑复杂性消灭在父进程启动前的静态编译与三波启停之中。
+沿一次请求排查问题，先判断准入与副本绑定，再看 Stage 是否按序交付，最后看具体调度器和模型前向。断连场景还要单独核对客户端实际收到的最后一个事件。
 
-然而，当数据真正跨越进程、跨越 GPU 乃至跨越物理节点时，为什么 SGLang-Omni 能在单卡与多卡上避免 D2H2D 拷贝税？`CudaIpcRelay` 里的 `64 KiB` 连续槽位分配器与 `stranded_slots` 如何杜绝 GPU Use-After-Free？而在单 Stage 内部，Dual AR（Slow AR + Fast AR）又是如何打破 CUDA Graph 五大硬约束，将 Fish Audio S2 Pro 吞吐从 `55.6` 一路拉升至 `126 tok/s` 的？下一章 [第 10 章：四层放置感知通信平面与 Dual-AR CUDA Graph](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md) 将为你揭晓底层数据面与单图加速的全部细节。
+下一章区分普通张量池与分页 KV 的发送协议，并解释 Dual AR 把 Slow 和 Fast 两段合入一张 CUDA Graph 后，为什么还要单独测量编译带来的增量。见[第 10 章](./10_四层放置感知通信平面与Dual-AR_CUDA_Graph.md)。

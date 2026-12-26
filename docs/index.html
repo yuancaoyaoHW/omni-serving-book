@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="全模态推理系统架构与源码导读在线电子书（vLLM-Omni × SGLang-Omni）：15 章全栈源码与论文导读、Stage Graph 与 SPG 拓扑理论、4 层零拷贝通信、Qwen3-Omni 六层优化、Diffusion Continuous Batching/MixFusion/SP、Full-Duplex 运行时与 6 大交互式工程实验室。" />
+  <meta name="description" content="全模态推理系统架构与源码导读在线电子书（vLLM-Omni × SGLang-Omni）：15 章全栈源码与论文导读、Stage Graph 与 SPG 拓扑理论、按载荷与放置选路、Qwen3-Omni 六层优化、Diffusion Continuous Batching/MixFusion/SP、Full-Duplex 运行时与 6 大交互式工程实验室。" />
   <meta property="og:title" content="全模态推理系统架构与源码导读 · vLLM-Omni × SGLang-Omni" />
   <meta property="og:description" content="15 章一手资料深析、10 张分步故事板 SVG 架构蓝图、8 个极简交互原理微模型、KaTeX 公式、证据分级高亮与 6 大全模态工程实验室。" />
   <meta property="og:type" content="website" />
@@ -114,7 +114,7 @@
               <path d="M13 3.5v9" />
             </svg>
           </span>
-          <span>双框架单请求步进追踪器</span>
+          <span>双框架分路径追踪器</span>
         </button>
         <button class="nav-lab-btn" data-lab="sandbox">
           <span class="lab-ico" aria-hidden="true">
@@ -243,6 +243,10 @@
   <script src="./arch_diagrams.js"></script>
   <script src="./widgets.js"></script>
   <script src="./labs.js"></script>
+  <dialog id="source-dialog" aria-labelledby="source-title">
+    <form method="dialog"><strong id="source-title">本章出处</strong><button autofocus>关闭</button></form>
+    <div id="source-body"></div>
+  </dialog>
   <script src="./app.js"></script>
 </body>
 </html>

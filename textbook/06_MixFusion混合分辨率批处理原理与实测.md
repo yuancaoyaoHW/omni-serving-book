@@ -1,17 +1,17 @@
 # 第 06 章：MixFusion 混合分辨率批处理原理与实测
 
-## 1. 三张尺寸不同的图，怎样零浪费塞进同一个 Batch？
+## 1. 三张尺寸不同的图，怎样合批而不增加图像填充？
 
-**不补零，也不改模型主干代码：先把各图的一维 token 序列按最大公约数切成等长行堆成规则三维张量，只在 Joint Attention 边界按原图拼回隔离计算。** 这就是 MixFusion 的全部核心直觉 `[B]`。
+**先把各图的一维 token 序列按最大公约数切成等长行，堆成规则三维张量。在 Joint Attention 边界按原图拼回、隔离计算。** 这是 [vLLM-Omni 落地版 MixFusion](https://vllm.ai/blog/2026-12-07-mixfusion)的主要思想。`[B]`
 
-**盯住队列里同时到达的三张 Qwen-Image 请求**（每 `16 px` = `1` 个图像 token）：方形封面 `1024×1024`（**`4,096`** 项）、横版插画 `1024×768`（**`3,072`** 项）、竖版海报 `768×1024`（**`3,072`** 项）：
-- **按尺寸拆开算？** 60 层 Transformer 被迫发射 **`17,116`** 个碎核，CPU 提交空泡高达 **`155.6 ms`**，后排请求在 FIFO 队列里干等 **`14.33 s`** `[B]`；
-- **补零对齐到最大图？** 总长度从 `10,240` 暴涨到 `12,288`，相对真实 token 凭空多烧 **`+20.0%`** 额外无效算力（即占补零后总算力的 **`16.7%`**）；若混进 `512²` 和 `1536²`，浪费更是飙到 **`89%`** `[B][D]`；
+**盯住队列里同时到达的三张 Qwen-Image 请求**（每 `16 × 16 px` 对应 `1` 个图像 token）：方形封面 `1024×1024`（**`4,096`** 项）、横版插画 `1024×768`（**`3,072`** 项）、竖版海报 `768×1024`（**`3,072`** 项）：
+- **按尺寸拆开算？** 不同网格会分属不同兼容组。这样可以避免填充，但每组的矩阵乘规模更小，队首还可能出现等待。`[B]`
+- **补零到最大图？** 三图有效位置共 10,240 个，补齐后共 12,288 个，新增 2,048 个填充位置。`[D]`
 - **按最大公约数切块？** $\gcd(4096, 3072, 3072) = \mathbf{1024}$。三张图刚好零填充切成 `4 + 3 + 3 = 10` 条等长行，堆成规则三维张量 **`[10, 1024, D]`** 直接喂给所有 Linear / MLP / Norm；每到 Joint Attention 边界再按原图拼回完整序列并保留各自真实的 2D RoPE `[B]`！
 
 **先厘清最容易混掉的两件事：**
-1. **1D 序列切片 ≠ 2D 空间裁剪（Spatial Cropping）**：MixFusion 切的只是展平后的一维序列行，每层注意力依然看得到整张图的全部 token，数学上与单图独立去噪完全等价 `[B]`。
-2. **`16.7%` 省算力 vs `+20.0%` 填充浪费**：三图场景里，相对补零后的 `12,288` token，MixFusion 省掉了 **`16.7%`**（$2048/12288$）的总算力；换个分母看，它避免了相对真实 `10,240` token 额外多出 **`+20.0%`**（$2048/10240$）的无效补零开销 `[D]`。
+1. **一维序列切片**保留每幅图的空间坐标和注意力范围。改变矩阵布局后仍可能产生浮点舍入差异。`[B]`
+2. **先明确分母**。填充位置占补齐后总位置数的 `2048 / 12288 ≈ 16.7%`，相对有效位置数是 `2048 / 10240 = 20.0%`。两项比例只数图像 token，不能直接换算为总算力或延迟节省。`[D]`
 
 **悬念留给 §3：如果突然插进来一张 `1328×1328` 的高分图怎么办？** `1328 ÷ 16 = 83`，而 **83 是质数**！它的 `6,889` 个 token 与 `1,024` 互质，会把最大公约数直接打穿成 `1`、碎裂出 `17,129` 个块——这就是 `fits_chunk_budget` 准入防线存在的全部理由 `[A][B]`。
 
@@ -28,19 +28,21 @@
 
 | 维度 | 核心事实 / 参数 / 实测结论 | 证据 |
 | :--- | :--- | :---: |
-| **支持范围与历史** | 首次合入 vLLM-Omni **v0.34.0 / PR `#6711`**，同尺寸快路径由 **PR `#11865`** 补齐；学术背景见 **PPoPP 2026**（DOI `10.1145/3774934.3786420`）；当前唯一接入模型为 **Qwen-Image 文生图**（每 `16 px` = `1` token：`VAE 8× × patch 2×`） | `[B][C]` |
+| **支持范围与历史** | 首次合入 vLLM-Omni **v0.34.0 / PR `#6711`**，同尺寸快路径由 **PR `#11865`** 补齐；学术背景见 **PPoPP 2026**（DOI `10.1145/3774934.3786420`）；当前唯一接入模型为 **Qwen-Image 文生图**（每 `16 × 16 px` 对应 `1` token：`VAE 8× × patch 2×`） | `[B][C]` |
 | **核心切块公式** | 1D 图像 token 序列切片（**非 2D 空间 crop**）：$\text{chunk\_size} = \gcd(n_1,\dots,n_k)$，$\text{chunk\_count} = \sum_i \frac{b_i \cdot n_i}{\text{chunk\_size}}$；三图 `4096/3072/3072` 零填充堆叠为 **`[10, 1024, D]`** | `[B]` |
-| **准入预算闸门** | `fits_chunk_budget` 联合检查运行批 + 候选请求：默认 `mixfusion_min_chunk_tokens=256`、`mixfusion_max_chunks=128`；混入 `1328²`（`6889` tokens）致 GCD 跌至 `1`、`17,129` chunks 直接被拒 | `[A][B]` |
+| **准入预算闸门** | `fits_chunk_budget` 联合检查运行批 + 候选请求：块长下限取各请求最大值，块数上限取最小值。默认 `mixfusion_min_chunk_tokens=256`、`mixfusion_max_chunks=128`；混入 `1328²`（`6889` tokens）致 GCD 跌至 `1`、`17,129` chunks 直接被拒 | `[A][B]` |
 | **双 Plan 解耦** | 静态 **`_mixfusion_plan`**（仅声明 `MixFusionRoot` + `image_rope_prepare` / `img_mod` / `norm_out` 边界钩子）与动态 **`PackedExecutionPlan`**（形状与文本长度不变时跨步、跨 CFG 复用） | `[A][B]` |
 | **3 路能力自适应 Attention** | ① **多文档 Varlen**（CUDA FlashAttn，`cu_seqlens`）；② **固定长 + Mask**（Ascend 910B1 `FLASH_ATTN` 图长分桶 + **PR `#11865`** 同长直连省去每层 gather/scatter）；③ **固定长无 Mask**（总长精确分组）。分桶仅限 Attention 内，其余全层维持 `[N_chunks, C, D]` | `[A][B]` |
-| **关键实测红利** | • **H200 混合 4 图单步**：`793.1 → 684.4 ms`（**`-13.7%`**）；QKV/MLP 调用 `480 → 120`；kernels `17,116 → 6,976–6,982`；submission gap `155.6 → 4.5 ms`<br>• **H200 HTTP Serving**：吞吐 **`+5.9%–6.6%`**；12 请求中位排队等待 **`14.33 s → 0.63 s`**；`512²` 快约 `9.5 s`、`1536²` 慢约 `9.0 s`<br>• **Ascend 910B1 混合 4 图**：`2635.0 → 2483.4 ms`（**`-5.8%`**）；同尺寸 4×`768²` 经 PR `#11865` 从 `2050.5 → 1608.9 ms`（**`-21.5%`**）<br>• **PSNR 质量**：混合中位 **`30.11 dB`**，与普通 batch-1 vs batch-4（`30.50 dB`）同量级 | `[B]` |
-| **启动 CLI 与互斥约束** | `vllm serve Qwen/Qwen-Image --omni --port 8091 --enable-mixfusion --max-num-seqs 4 --mixfusion-min-chunk-tokens 256 --mixfusion-max-chunks 128`（自动开启 `step_execution`）；**不支持**图像编辑（`image_latents`/`zero_cond_t`）、`SP > 1`、CFG 并行、以及服务端 `diffusion_kv_mode=paged_scheduler` | `[A][B]` |
+| **关键实测红利** | • **H200 混合 4 图单步**：`793.1 → 684.4 ms`（**`-13.7%`**）；QKV/MLP 调用 `480 → 120`；kernels `17,116 → 6,976–6,982`；submission gap `155.6 → 4.5 ms`<br>• **H200 HTTP Serving**：吞吐 **`+5.9%–6.6%`**。**独立追踪**中 12 请求中位排队等待 **`14.33 s → 0.63 s`**；`512²` 快约 `9.5 s`、`1536²` 慢约 `9.0 s`<br>• **Ascend 910B1 混合 4 图**：`2635.0 → 2483.4 ms`（**`-5.8%`**）；同尺寸 4×`768²` 经 PR `#11865` 从 `2050.5 → 1608.9 ms`（**`-21.5%`**）<br>• **PSNR 质量**：混合中位 **`30.11 dB`**，与普通 batch-1 vs batch-4（`30.50 dB`）同量级 | `[B]` |
+| **启动与限制** | `--enable-mixfusion` 需要步级执行。图像编辑、SP 或 CFG 并行不能用打包路径。服务端与 `diffusion_kv_mode=paged_scheduler` 同开时配置校验拒绝启动 | `[A][B]` |
 
 </details>
 
 ---
 
 ## 2. 第一性原理：混合分辨率的“三难困境”与 DiT 计算二元性
+
+[PPoPP 2026 原工作](https://ppopp26.sigplan.org/details/PPoPP-2026-papers/10/MixFusion-A-Patch-Level-Parallel-Serving-System-for-Mixed-Resolution-Diffusion-Model)研究了包含 patch 级缓存、在线延迟预测与 SLO 感知调度的完整系统，论文摘要报告的是服务目标满足率。[vLLM-Omni 的工程复盘](https://vllm.ai/blog/2026-12-07-mixfusion#sources-and-reproduction)评估的是按块共享计算和 FIFO 步级准入。[调度器源码](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/sched/base_scheduler.py#L224-L236)显示，在这里遇到暂时不能调度的队首请求会停止这轮扫描。本章表格采用工程版的单步时间、请求吞吐和等待时间。`[A][B]`
 
 ### 2.1 为什么 Naive Padding 与串行分组双双失效？
 
@@ -49,14 +51,14 @@
 - **样本 B（横版插画）**：`1024×768`（`64×48 = 3072` 个图像 tokens）
 - **样本 C（竖版海报）**：`768×1024`（`48×64 = 3072` 个图像 tokens）
 
-在传统扩散引擎中，工程师只有两种朴素选择，却都落入严重的性能陷阱 `[B][D]`：
+比较下面三种朴素实现，分别观察矩阵规模、填充位置和代码改动。`[B][D]`
 
 1. **陷阱一：按分辨率严格分组串行（Ordinary Step Batching）**
    - 普通 `StepBatchSamplingParamsKey` 把 `height`、`width`、`resolution` 纳入兼容性键（[第 05 章 3.3 节](./05_Diffusion_Runtime与Continuous_Batching.md)）。哪怕 A、B、C 完全共用同一套 DiT 权重、同一 CFG 策略与同一 LoRA，也会被硬拆成三个极小的单图/双图批次串行执行。
-   - **双重恶果**：① 在 FIFO 准入策略下触发严重的**队头阻塞（HOL Blocking）**，后排请求空等十余秒；② 每张小图独自跑一遍 60 层 Transformer，GEMM 矩阵行数过小导致 Tensor Core / Cube 单元严重吃不饱，同时 Python 侧疯狂提交成千上万个微核——Nsight Systems 实测 4 图混合串行单步竟需发射 **`17,116` 个 GPU kernel**，宿主机提交间隙（submission gap）高达 **`155.6 ms`** `[B]`！
+   - 单图小批可能使矩阵乘效率下降，队列也可能等待。后文的 17,116 个 kernel 来自四图 Nsight 测试，14.33 秒来自独立的 12 请求调度追踪。这里的三图仅用于推演布局。
 2. **陷阱二：Naive Padding 补齐至批内最大长度**
-   - 如果把 B（`3072`）和 C（`3072`）强行补零填充到与 A（`4096`）等长，总图像 token 位置将从 $4096 + 3072 + 3072 = 10{,}240$ 暴涨到 $3 \times 4096 = 12{,}288$——相对有效 token 凭空多出 **`+20.0%`** 的纯无效算力（即占补零后总算力的 **`16.7%`**）`[B][D]`！
-   - 更致命的是：**普通按分辨率分组本来就没有一丁点图像 padding**。如果你的合批方案靠引入 20% 甚至 50%（当 `512²` = `1024` tokens 与 `1536²` = `9216` tokens 同批时，padding 浪费高达 89%！）的冗余计算来换取算子合并，最终往往反倒比串行分组更慢 `[B][D]`！
+   - 把 B、C 从 3,072 个位置补到 4,096 个位置，新增填充相对有效 token 为 20.0%，占补齐后总位置的 16.7%。`[D]`
+   - 再看两张相差较大的图。`512²` 和 `1536²` 各有 1,024 和 9,216 个位置。小图独自补齐后，8,192 个填充位置约占该行的 88.9%。若两行一起统计，填充比例为 `8192 / (2 × 9216) ≈ 44.4%`。按尺寸分组的普通基线本身没有这部分图像填充。`[D]`
 3. **陷阱三：Flat 1D 扁平流 `[sum(tokens), D]` 的侵入代价**
    - 数学上，把所有图像的 tokens 压成一条一维超长序列 `[10240, D]` 既无 padding 又能合并 GEMM；但代价比想象中大得多：**模型内部每一个 Block、Modulation、Norm 和位置编码模块都默认输入是三维 `[batch_rows, seq_tokens, D]`**。若全面改成扁平流，就必须在整套模型的每一层里透传样本边界与逐 token 条件索引，维护成本极高且极易破坏上游模型兼容性 `[B]`。
 
@@ -86,7 +88,7 @@ MixFusion 抓住了一个在所有 DiT（Diffusion Transformer）中普遍成立
 
 以 Qwen-Image 为例，VAE 空间下采样因子为 `8`，latent patch size 为 `2`，因此输出图像每轴每 $8 \times 2 = 16\text{ px}$ 对应 `1` 个 DiT 图像 token `[B]`。沿用上一节的三图批次 **A / B / C**（设每条请求文本长 128 tokens）：
 
-| 样本 | 输出分辨率 $H \times W$ | Latent Token 网格 | 图像 Token 总数 $n_i$ | GCD 切分行数（`chunk_size=1024`） | 完整 Joint Attention 逻辑序列长（含 128 文本） |
+| 样本 | 输出分辨率 $W \times H$ | Latent Token 网格（宽 × 高） | 图像 Token 总数 $n_i$ | GCD 切分行数（`chunk_size=1024`） | 完整 Joint Attention 逻辑序列长（含 128 文本） |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **A（方形）** | `1024×1024` | `64×64` | `4096` | `4` 行（`A0, A1, A2, A3`） | `128 + 4096 = 4224` |
 | **B（横版）** | `1024×768` | `64×48` | `3072` | `3` 行（`B0, B1, B2`） | `128 + 3072 = 3200` |
@@ -138,12 +140,17 @@ GCD 切块有一个天然的数论软肋：**如果两个分辨率的 token 数�
 
 如果盲目把 `1328²` 塞进当前批次，张量会碎裂成 `[17129, 1, D]`——调制参数被复制 17,129 份、RoPE 查表与重组索引爆炸、内存局部性荡然无存！
 
-为此，Scheduler 在准入阶段设立了硬性预算守门员——公共谓词 **`fits_chunk_budget`** `[A][B]`：
-- 联合检验**当前全部运行中请求 + 候选请求**合并后的切块形态，必须同时满足两条硬约束：
-  1. **最小块长下限**：$\text{chunk\_size} \ge \min(\texttt{mixfusion\_min\_chunk\_tokens})$（默认 **`256 tokens`**）；
-  2. **最大块数上限**：$\text{chunk\_count} \le \min(\texttt{mixfusion\_max\_chunks})$（默认 **`128 chunks`**）。
-- 面对 `1328²`（`chunk_size = 1 < 256` 且 `chunk_count = 17,129 > 128`），`fits_chunk_budget` 立即返回 `False`，将该请求拒于当前批之外，留在等待队列中按 FIFO 顺序在后续单独执行 `[B]`。
-- **优雅的单调安全性质（Monotonic Safety）** `[B][D]`：如果某个已通过预算审查的请求在 `prepare_encode` 准备阶段意外失败并被移出批次，剩余子集的 $\gcd$ **只可能保持不变或增大**，总 $\text{chunk\_count}$ **只可能减少**——因此移除异常请求**绝不可能恶化或破坏已批准的切块预算**，调度器无需回滚重审！
+[fits_chunk_budget 实现](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/mixfusion/scheduling.py#L37-L51)计算运行中请求和候选请求联合后的预算。令 $n_i$ 为每张图的 token 数，$b_i$ 为请求中的图数，$m_i$ 和 $M_i$ 分别为该请求的最小块长和最大块数。`[A]`
+- **块长**。$g = \gcd(n_1,\ldots,n_k)$ 必须满足 $g \ge \max_i m_i$。要让每个请求都接受同一个块长，就得满足最大的下限。默认下限为 256 tokens。
+- **块数**。$\sum_i b_i(n_i/g) \le \min_i M_i$。总块数不能超过任何一个请求的上限。默认上限为 128 块。
+
+| 函数输入（每请求 1 张图） | 块长 | 块数 | 判定 |
+| :--- | ---: | ---: | :--- |
+| 4096、3072、3072，默认限制 | 1024 | 10 | 通过 |
+| 上例再加 6889，默认限制 | 1 | 17,129 | 不能加入当前批，后续可重新尝试 |
+| 4096、1536，最小块长分别为 1024、256，上限均为 128 | 512 | 11 | 拒绝。512 小于 1024，虽满足较小的 256 仍不够 |
+
+**移出请求会怎样？** 若 `prepare_encode` 失败后剩下非空子集，GCD 不减，总块数不增。与此同时，块长下限的最大值不增，块数上限的最小值不减。因此移除请求不会使原先通过的预算失效。`[D]`
 
 读者可以通过下方交互式切块计算器，自由勾选不同分辨率（特别是勾选 `1328²` 观察 GCD 崩塌！），并在 CUDA FlashAttention 与 Ascend 910B1 后端间实时切换查看打包张量形状与注意力路由：
 
@@ -224,9 +231,9 @@ MixFusion 复用与 `_sp_plan` 的 `split_output` 相同的模型边界 `image_r
 
 ---
 
-## 5. 完整实测 Benchmark、Nsight 归因剖析与 PSNR 质量验证
+## 5. 单步、端到端和像素一致性分别测到什么？
 
-所有实测数据严格取自 vLLM 官方 MixFusion 博客（`vllm.ai/blog/2026-12-07-mixfusion`），统一模型与基准设定为：**Qwen-Image，Eager BF16，TP=1，Sequential CFG=4.0** `[B]`。
+以下数据来自 [vLLM-Omni 官方 MixFusion 博客](https://vllm.ai/blog/2026-12-07-mixfusion)。单步测试采用 Qwen-Image、Eager BF16、TP=1、顺序 CFG=4.0，计时包含组批与两次 CFG 前向。H200 和 910B1 的实现版本见表中说明。`[B]`
 
 ### 5.1 单步去噪延迟与显存：H200 vs Ascend 910B1
 
@@ -246,34 +253,36 @@ MixFusion 复用与 `_sp_plan` 的 `split_output` 相同的模型边界 `image_r
 | **单步 QKV 投影 & MLP 调用次数** | `480` 次 | **`120` 次** | **`−75.0%`**（4 张图跨 60 层原本各调 1 次 → 合并为全局大矩阵乘）`[B]` |
 | **Graph Replay 纯 GEMM 算子增益**（等 token 数合并） | 独立小矩阵 | 合并大矩阵 | `11,264` tokens 时 QKV / MLP 缩 **`3.2% / 3.6%`**；小图 **`704` tokens** 时大幅缩短 **`22.1% / 40.5%`** `[B]` |
 | **单步 GPU Kernel 总启动数**（3 组配对 Nsight Profile） | `17,116` 个 | **`6,976–6,982` 个** | **`~−59%`**，大幅消除小算子碎片化 `[B]` |
-| **宿主机中位提交空隙（Submission Gap）** | **`155.6 ms`** | **`4.5 ms`** | **`−97.1%`**！设备计算时间线几乎彻底填满，消灭 Python 侧发射气泡 `[B]` |
+| **宿主机中位提交空隙（Submission Gap）** | **`155.6 ms`** | **`4.5 ms`** | **`−97.1%`**！该指标测量进入下一次主机提交 API 前的间隙，不能直接等同于 GPU 空闲 `[B]` |
 
-**核心系统启示 `[B][D]`**：在大型 DiT 上，MixFusion 的加速是**算子合并（小图 GEMM 效率跃升 22%–40%）与消除 CPU/Launch 税（Submission Gap 狂砍 97%）的双重叠加**！
+**如何解释收益？** 单算子测试显示小矩阵合并后耗时减少，Nsight 也记录到内核次数减少、提交更连续。整步还包含布局转换和注意力执行，不能把不同实验的降幅相加。`[B][D]`
 
 ### 5.3 端到端 HTTP Serving 实测与“小图快、大图慢”的延迟权衡
 
-在 H200 上搭建真实在线 HTTP Serving 评测：batch 上限 `4`、并发客户端 `4`、每轮回放 `32` 条混合分辨率请求（均匀覆盖 `512²`、`768²`、`1024²`、`1536²`），两轮反转模式顺序共 `128` 条请求 100% 成功 `[B]`：
+[H200 HTTP 回放与图 5](https://vllm.ai/blog/2026-12-07-mixfusion#serving-throughput-and-earlier-admission)使用批次上限 4、客户端并发 4，每种模式每轮重放 32 条请求，两轮对调顺序，共 128 条均成功。表中另列一组**独立的 12 请求调度追踪**，两边都按步调度，比较普通批处理和 MixFusion 对混合分辨率的准入。`[B]`
 
 | 评测维度 | Ordinary Step Batching | MixFusion | 变化与系统洞察 |
 | :--- | :---: | :---: | :--- |
 | **Round 1 吞吐 / 中位延迟** | `0.1519 req/s` / `22.90 s` | **`0.1620 req/s`** / **`21.30 s`** | 吞吐 **`+6.6%`**，中位延迟降 `1.60 s` `[B]` |
 | **Round 2 吞吐 / 中位延迟** | `0.1532 req/s` / `22.74 s` | **`0.1622 req/s`** / **`21.26 s`** | 吞吐 **`+5.9%`**，中位延迟降 `1.48 s`（换序复现稳定）`[B]` |
-| **12 请求调度追踪**（共 300 个去噪步） | 总步执行 `245` 次<br>平均批大小 `1.22`<br>中位排队等待 **`14.33 s`** | 总步执行 **`93` 次**<br>平均批大小 **`3.23`**<br>中位排队等待 **`0.63 s`** | 步执行次数压减 **62%**，批利用率提升 **2.65×**，**排队等待暴降 95.6%！** `[B]` |
+| **12 请求调度追踪**（共 300 个去噪步） | 总步执行 `245` 次<br>平均批大小 `1.22`<br>中位排队等待 **`14.33 s`** | 总步执行 **`93` 次**<br>平均批大小 **`3.23`**<br>中位排队等待 **`0.63 s`** | 步执行次数压减 **62%**，平均批成员数为原来的 **2.65 倍**，**排队等待暴降 95.6%！** `[B]` |
 | **分分辨率中位端到端延迟：小图 `512²`** | `29.9–30.3 s` | **`20.5–20.6 s`** | **提速约 9.5 s（约 −31%）**：摆脱被大图堵在 FIFO 队尾的命运 `[B]` |
 | **分分辨率中位端到端延迟：大图 `1536²`** | **`40.5–40.7 s`** | `49.5–49.6 s` | **变慢约 9.0 s（约 +22%）**：共批成员共享每步耗时，原本独占 GPU 的大图现在须与同批小图分摊单步算力 `[B]` |
 
 > [!TIP]
-> **线上 SLA 设计提醒**：MixFusion 并非在每个尺寸上都无条件降延迟——它用“降低总排队时间 + 提升全系统吞吐 + 显著提速小图”换取了“超大图在满载共批时的单请求延迟小幅上浮”。如果业务对 `1536²` 存在极严苛的 VIP 低延迟 SLA，应考虑使用 [第 03 章](./03_vLLM-Omni副本池_跨Stage传输与Session控制.md) 的专用隔离副本池或叠加 [第 07 章](./07_Diffusion_Sequence_Parallel与异构硬件实现.md) 的 Sequence Parallelism。
+> **部署建议**。大图在这组 HTTP 回放中的中位延迟增加约 9 秒。若 1536² 业务对尾延迟敏感，可将其路由到独立副本池，关闭 MixFusion 后单独测试[序列并行](./07_Diffusion_Sequence_Parallel与异构硬件实现.md)。同一执行路径上 SP 会阻止混分打包。`[A][D]`
 
-### 5.4 数值一致性与 PSNR 质量验证
+### 5.4 像素级数值一致性与 PSNR 的边界
 
-打散重组 token、跳过融合 QK-norm-RoPE 查表、在 CUDA 上改走 varlen FlashAttention 后，生成图像质量会不会出现肉眼可见的偏移？官方团队先通过 **286 项 CPU 单元测试、12,288 组准入边界用例与 20 组注意力参考种子**完成确定性验证，再在 H200 完整模型 float RGB 输出上跨 `8 prompts × 2 seeds`（每组 `16` 张图，以 `25 dB` 作为历史数值参考线）测得 PSNR 分布 `[B]`：
+[官方数值验证](https://vllm.ai/blog/2026-12-07-mixfusion#numerical-validation)包含 286 项 CPU 测试、12,288 组准入用例和 20 组注意力参考种子。全模型以相同初始状态在 H200 上对照 8 个提示和 2 组种子，每组比较 16 张图的 float RGB 输出。25 dB 仅是历史数值参考线。`[B]`
 
 | 对比组 | 样本数 | PSNR 最小值 | PSNR 中位数 | 结论解读 |
 | :--- | :---: | :---: | :---: | :--- |
-| **混合分辨率**：MixFusion vs Ordinary | 16 | `22.15 dB` | **`30.11 dB`** | 高保真一致，无结构/语义漂移 `[B]` |
+| **混合分辨率**：MixFusion vs Ordinary | 16 | `22.15 dB` | **`30.11 dB`** | 中位数高于参考线，最低值低于参考线 `[B]` |
 | **均匀 `768²`**：MixFusion vs Ordinary batch-4 | 16 | `17.28 dB` | **`31.09 dB`** | 中位数超过 31 dB `[B]` |
-| **对照基线**：普通 batch-1 vs 普通 batch-4（均 `768²`） | 16 | `16.63 dB` | **`30.50 dB`** | **决定性证据**：MixFusion 引入的 BF16 舍入差异（源于联合注意力与矩阵布局差异）与普通批处理自身改变 batch size 产生的数值漂移处于**完全同一量级**，且相同配置重复运行输出严格一致 `[B]` |
+| **均匀 768² 对照**：普通 batch-1 vs 普通 batch-4 | 16 | `16.63 dB` | **`30.50 dB`** | 普通路径只改变批次大小也产生差异 `[B]` |
+
+PSNR 测量像素一致性。上述样本无法单独证明结构保持或语义一致。上线前应固定提示和初始噪声，逐对核查提示遵循、结构、伪影和偏好，优先检查低分样本。`[D]`
 
 ---
 
@@ -291,18 +300,18 @@ vllm serve Qwen/Qwen-Image \
   --mixfusion-max-chunks 128
 ```
 
-部署前务必核对当前架构下的六条明确互斥/退化边界（驱动层遵循 fail-closed 原则，绝不静默出错）`[A][B]`：
+启动校验失败和成功启动后退回普通路径的表现不同。可对照以下六项检查日志与最终路径。
 1. **模型覆盖**：当前仅 **Qwen-Image 文生图** 原生接入 `_mixfusion_plan`；其他管道不启用（请求级 `extra_args={"enable_mixfusion": True}` 在不支持管道上安全退化为 no-op，而服务端 `--enable-mixfusion` 会直接报错拒绝）`[B]`。
 2. **图像编辑/条件参考图**：输入包含 `image_latents` 或 `zero_cond_t` 时自动退出 MixFusion 退化为常规稠密路径（由 `_mixfusion_plan` 静态声明 `disabled_if` 与 `unsupported_inputs` 守卫）`[A][B]`。
-3. **Sequence Parallelism 互斥**：当前 MixFusion **暂不支持与 `SP > 1` 组合**——单卡吞吐靠 MixFusion，多卡超大图低延迟靠 SP（详见下一章）`[B]`。
-4. **CFG 并行互斥**：支持顺序 true-CFG（`default_true_cfg_scale=4.0`），暂不支持跨卡 CFG 并行 `[B]`。
-5. **Paged Diffusion KV 互斥**：服务端配置期若同时开启 `--enable-mixfusion` 与 `diffusion_kv_mode=paged_scheduler`，直接报错拒绝启动 `[B]`。
+3. **序列并行**。若 `sequence_parallel_size > 1`，[能力检查](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/mixfusion/setup.py#L124-L134)会禁用打包布局。未取得打包配置时，[调度器保留普通准入](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/mixfusion/setup.py#L154-L164)。`[A]`
+4. **CFG 并行**。测试支持顺序 CFG。`cfg_parallel_size > 1` 同样会阻止打包。`[A][B]`
+5. **调度器分页 KV**。同时配置 `--enable-mixfusion` 和 `diffusion_kv_mode=paged_scheduler` 会在[配置检查](https://github.com/vllm-project/vllm-omni/blob/cf03eb5b94b1f95eef495e5d27ebedd81c01288d/vllm_omni/diffusion/mixfusion/setup.py#L44-L61)时拒绝启动。`[A]`
 6. **冲突前向钩子**：若模型同时挂载了冲突的前向钩子（例如 Step Mode 下本就不支持的 Diffusion Cache 钩子），不允许启用 MixFusion `[B]`。
 
 ---
 
 ## 7. 小结与承上启下
 
-MixFusion 解决的是“**单卡上把多条不同尺寸请求榨满吞吐与压低排队等待**”的横向并发难题：利用 1D 序列 GCD 切块保住 3D GEMM 契约、用 `fits_chunk_budget` 挡住互质分辨率碎片、用 `image_rope_prepare` 守住 2D 空间坐标、并用能力自适应三路 Attention 同时拿下 H200（`-13.7%`）与 Ascend 910B1（`-5.8%` / PR `#11865` `-21.5%`）。
+MixFusion 以 GCD 组织等长行，用预算约束避免碎片，并保留每张图的空间坐标与注意力边界。四图混合时，单步时间在 H200 和 Ascend 910B1 分别下降 13.7% 和 5.8%。910B1 的 21.5% 来自同尺寸快路径与早期实现的对比。线上还需看实际尺寸分布与分档延迟。`[B][D]`
 
 但当我们面对单张就极其庞大的 `1536×1536` 超清图像，或者单条请求动辄数万 token 的 `1280×720 × 121 帧` 视频生成（如 Wan2.2、MiniMax-H3）时，**单张卡连压低单请求延迟或装下激活显存都力不从心**——这时必须把单条超长序列拆到多张 GPU/NPU 上并行计算。下一章 [第 07 章：Diffusion Sequence Parallel 与异构硬件实现](./07_Diffusion_Sequence_Parallel与异构硬件实现.md) 将彻底剖析 Ulysses、UAA、Ring、Hybrid USP 与 2D Ulysses×AllGather-KV 五大序列并行算法，并深入硅片底层对比 **NVIDIA CUDA 零 SM Copy-Engine 重叠** 与 **Huawei Ascend NPU Triton-Ascend / NPUSHMEM / 非对称侧流 HCCL** 的硬核实现差异。
